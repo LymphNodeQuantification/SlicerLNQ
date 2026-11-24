@@ -32,9 +32,10 @@ import { attachCameraControls, framedCamera } from "@slicerlive/render/demos/cam
 import { patientToTextureFromIjkToRAS, volumeAABBFromIjkToRAS, type Vec3 } from "@slicerlive/render/mat4.ts";
 import { CT_PRESETS } from "./lnq-review-scene.ts";
 import { fetchTypedNrrd } from "./annotate/nrrd-typed.ts";
-import { SparseCodes } from "./annotate/residual.ts";
 import { ANAT_MASK, type Candidate2, CaseState, type LargeComp, type Meta, NEW, PREVIEW, REJ, SEL, type Vec3i } from "./annotate/case-state.ts";
-import { createCtTexture, LabelTexture, ResidualTexture, takeChangedBox } from "./annotate/gpu-volumes.ts";
+import { createCtTextureFromHalf, LabelTexture, ResidualTexture, takeChangedBox } from "./annotate/gpu-volumes.ts";
+import { halfToFloat } from "./annotate/half.ts";
+import { openCase, type PrefetchState, prefetchCase, pruneCache } from "./annotate/prep-client.ts";
 import { codeOf, codeToSlider, fmtP, pLo, sliderToCode } from "./annotate/quant.ts";
 import { markupsJson, rejectedNrrd, segNrrd, sha256Hex } from "./annotate/writers.ts";
 import { type AnnotateConfig, getDoc, headAnnotation, putAnnotation, putBlob } from "./annotate/chronicle.ts";
@@ -67,26 +68,6 @@ function iceLUT(): Uint8Array {
   return lut;
 }
 
-async function cachedFetchNrrd(url: string, onBytes?: (n: number) => void) {
-  try {
-    const cache = await caches.open("lnq-annotate-ct-v1");
-    if (!(await cache.match(url))) await cache.add(url);
-  } catch { /* private window etc. */ }
-  return fetchTypedNrrd(url, onBytes);
-}
-function prefetch(url: string) {
-  caches.open("lnq-annotate-ct-v1").then(async (c) => { if (!(await c.match(url))) await c.add(url); }).catch(() => {});
-}
-/** Drop cached CTs other than `keep` (absolute or page-relative URLs): ~190 MB each, so 90 cases
- *  would otherwise pile up ~17 GB in the annotator's browser. */
-function pruneCtCache(keep: string[]) {
-  const want = new Set(keep.map((u) => new URL(u, location.href).href));
-  caches.open("lnq-annotate-ct-v1").then(async (c) => {
-    for (const req of await c.keys()) if (!want.has(req.url)) await c.delete(req);
-  }).catch(() => {});
-}
-/** Payload URLs are site-absolute (/data/...) in meta.json; resolve them under this app instead. */
-const rel = (u: string) => u.replace(/^\//, "");
 
 /** One node being edited. */
 interface Edit {
@@ -145,17 +126,18 @@ async function main() {
   const t0 = performance.now();
   mark("config+auth");
   status("loading case…");
-  const meta = await (await authFetch(`${base}/meta.json`)).json() as Meta;
-  meta.ct.url = rel(meta.ct.url);
+  const meta = await (await authFetch(`${base}/meta.json`, { cache: "no-store" })).json() as Meta;
+  // The CT and the four models' probability codes, converted to what the viewer uses: read from
+  // the browser's cache when already prepared (the previous case prepares this one in the
+  // background), else downloaded and converted in parallel workers (annotate/prep-client.ts).
+  const preparing = openCase(caseId, cfg.payloadBase, meta, (m) => status(m));
+  preparing.catch(() => {});                       // awaited below
   const seg0 = await fetchTypedNrrd(`${base}/${meta.seg0.file}`);
+  mark("seg0");
+  const prep = await preparing;
+  mark(prep.fromCache === 5 ? "prepared (cached)" : `prepare (${prep.fromCache}/5 cached)`);
   const models = [...meta.models].sort((a, b) => a.bit - b.bit);
-  const sparse: SparseCodes[] = [];
-  for (const m of models) {
-    status(`loading ${m.anatomy} model probability…`);
-    sparse.push(SparseCodes.fromDense((await fetchTypedNrrd(`${base}/${m.file}`)).data as Uint16Array));
-  }
-  mark("payloads");
-  const st = new CaseState(meta, seg0.data as Uint8Array, sparse);
+  const st = new CaseState(meta, seg0.data as Uint8Array, prep.sparse);
   mark("case-state");
 
   // previously saved work replaces the model's starting planes
@@ -198,29 +180,28 @@ async function main() {
   st.log("open", { case: caseId, app_version: APP_VERSION, resumed: heads.some(Boolean) });
   mark("saved-work");
 
-  status(`loading CT (${Math.round(meta.ct.size / 1e6)} MB)…`);
-  let ctBytes = 0;
-  const ct = await cachedFetchNrrd(meta.ct.url, (n) => { ctBytes += n; if ((ctBytes & 0xffffff) < n) status(`loading CT ${Math.round(ctBytes / 1e6)} / ${Math.round(meta.ct.size / 1e6)} MB…`); });
-  if (ct.dims.join() !== st.dims.join()) { status(`CT dims ${ct.dims} != payload ${st.dims}`, true); return; }
-  mark("ct");
+  if (prep.ct.dims.join() !== st.dims.join()) { status(`CT dims ${prep.ct.dims} != payload ${st.dims}`, true); return; }
 
   status("uploading to GPU…");
   const gpu = await initDevice();
   const dev = gpu.device;
+  mark("gpu-init");
   const preferred = navigator.gpu.getPreferredCanvasFormat();
   const srgb = (preferred + "-srgb") as GPUTextureFormat;
-  const ctData = ct.data as Int16Array;            // kept for the data probe's HU readout
-  const ctGpu = createCtTexture(dev, ctData, st.dims);
+  const ctHalf = prep.ctHalf;                      // kept for the data probe's HU readout
+  const ctTex = createCtTextureFromHalf(dev, ctHalf, st.dims);
+  mark("gpu-ct");
   const labels = new LabelTexture(dev, st);
+  mark("gpu-labels");
   const resid = new ResidualTexture(dev, st);
-  mark("gpu-upload");
+  mark("gpu-residual");
   const ijkToRAS = meta.grid.ijkToRAS;
   const p2t = patientToTextureFromIjkToRAS(ijkToRAS, st.dims as Vec3);
   const [rasLo, rasHi] = volumeAABBFromIjkToRAS(ijkToRAS, st.dims as Vec3);
 
   const slice = new SliceRenderer(gpu, srgb);
   slice.setVolume(p2t, rasLo, rasHi);
-  slice.setTextures(ctGpu.tex);
+  slice.setTextures(ctTex);
   slice.setLabelOverlay(labels.tex, labels.palette, 1);
   slice.setOverlayOpacity(0.35);
   slice.setOutlineOpacity(1.0);
@@ -1036,7 +1017,7 @@ async function main() {
     const probs = models.map((md, slot) => ({ md, code: st.sparse[slot].get(i) })).filter((x) => x.code > 0)
       .sort((a, b) => b.code - a.code)
       .map((x) => `${short(x.md.anatomy)} ${fmtP(pLo(x.code))}`);
-    el.innerHTML = `<span class="dim">ijk</span> ${ijk.join(", ")}  <span class="dim">HU</span> ${ctData[i]}\n` +
+    el.innerHTML = `<span class="dim">ijk</span> ${ijk.join(", ")}  <span class="dim">HU</span> ${Math.round(halfToFloat(ctHalf[i]))}\n` +
       `${segs.length ? segs.join(" + ") : '<span class="dim">not segmented</span>'}\n` +
       `<span class="dim">p</span> ${probs.length ? probs.join(" · ") : '<span class="dim">&lt; 1e-6 for every model</span>'}`;
     el.style.display = "block";
@@ -1351,7 +1332,16 @@ async function main() {
     const el = $(id) as HTMLInputElement;
     el.onchange = () => { apply(el.checked); st.log("layer", { layer: id, on: el.checked }); el.blur(); drawAll(); };
   };
-  layerBox("ly-heat", (on) => { heatOn = on; applyHeat(); });
+  layerBox("ly-heat", (on) => {
+    heatOn = on;
+    if (on && residStale) {
+      // the first time: the whole scan's residual is computed now (a couple of seconds)
+      status("computing the residual heat…");
+      setTimeout(() => { applyHeat(); drawAll(); status(readyMsg()); }, 30);
+      return;
+    }
+    applyHeat();
+  });
   layerBox("ly-model", (on) => { labels.layers.model = on; labels.writePalette(); });
   layerBox("ly-added", (on) => { labels.layers.added = on; labels.writePalette(); });
   layerBox("ly-rejected", (on) => { labels.layers.rejected = on; labels.writePalette(); });
@@ -1370,26 +1360,50 @@ async function main() {
   }
   wlSel.onchange = () => {
     let [w, l] = CT_PRESETS[wlSel.value];
-    if (w === 0) { const [lo, hi] = ctGpu.range; w = hi - lo; l = (hi + lo) / 2; }
+    if (w === 0) { const [lo, hi] = prep.ct.range; w = hi - lo; l = (hi + lo) / 2; }
     slice.setWindowLevel(w, l); wlSel.blur(); drawAll();
   };
 
+  mark("ui-setup");
   // ── go: the whole scan, the four segmentations only ─────────────────────────
+  staleResid({ lo: [0, 0, 0], hi: st.dims.map((d) => d - 1) });   // the heat is computed when first shown
   candSlider.value = String(codeToSlider(candCode, TICKS, SLIDER_LO_P));
   showCandThr(); applyHeat();
   fpSlider.value = String(fpToSlider(fpMl));
-  renderEdit(); renderAnat(); refreshCandidates(); refreshLarge(true);
+  renderEdit(); renderAnat(); refreshCandidates();
+  $("large-count").textContent = "checking…";
   const first = [...meta.auto_points].sort((a, b) => b.voxels - a.voxels)[0];
   if (first) { focusBox = { lo: first.bbox.lo, hi: first.bbox.hi }; jumpTo(ijkToRas(first.seed_ijk)); focus = ijkToRas(first.seed_ijk); }
   rememberVS(); updateZoomBtn();
   drawAll();
+  const loadedMsg = `${st.dims.join("×")} · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  // prepare the NEXT case in the background so "Save & next" opens it from disk (one worker, low
+  // priority, streamed to the cache; only this case and the next one are kept)
   const kk = cfg.cases.indexOf(caseId);
-  if (kk >= 0 && cfg.cases.length > 1) {
-    authFetch(`${cfg.payloadBase}/${cfg.cases[(kk + 1) % cfg.cases.length]}/meta.json`).then((r) => r.json())
-      .then((mm: Meta) => { pruneCtCache([meta.ct.url, rel(mm.ct.url)]); prefetch(rel(mm.ct.url)); }).catch(() => {});
-  } else pruneCtCache([meta.ct.url]);
-  status(`${st.dims.join("×")} · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
-  mark("setup");
+  const nextCase = kk >= 0 && cfg.cases.length > 1 ? cfg.cases[(kk + 1) % cfg.cases.length] : null;
+  const prefetch: PrefetchState = { caseId: nextCase ?? "", done: !nextCase };
+  const readyMsg = () => loadedMsg + (prefetch.done && nextCase && !prefetch.skipped && !prefetch.error ? " · next case ready" : "");
+  (globalThis as unknown as { __lnqaPrefetch: PrefetchState }).__lnqaPrefetch = prefetch;
+  pruneCache(nextCase ? [caseId, nextCase] : [caseId]);
+  if (nextCase && !q.has("noprefetch")) {
+    setTimeout(() => {
+      prefetchCase(nextCase, cfg.payloadBase,
+        async () => (await authFetch(`${cfg.payloadBase}/${nextCase}/meta.json`, { cache: "no-store" })).json(), prefetch)
+        .then(() => {
+          if (prefetch.error || prefetch.skipped) console.warn(`next case ${nextCase} not prepared: ${prefetch.error ?? prefetch.skipped}`);
+          else console.info(`next case ${nextCase} prepared in ${prefetch.ms} ms (${prefetch.fromCache}/5 already cached)`);
+          if ($("status").textContent === loadedMsg) status(readyMsg());
+        });
+    }, 1500);
+  }
+  status(loadedMsg);
+  mark("first-frame");
+  // large outputs need one pass over the whole scan (about a second): after the first frame, so
+  // the views show first and the list (and the header's flag) fills in a moment later
+  // (a timer, not requestAnimationFrame: rAF never fires in a hidden or fully covered window)
+  await new Promise((r) => setTimeout(r, 50));
+  refreshLarge(true);
+  mark("large-outputs");
   console.info("LNQ Annotate load timing (ms)", loadTiming);
   st.log("load-timing", loadTiming);
 

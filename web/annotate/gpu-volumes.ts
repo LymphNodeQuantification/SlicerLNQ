@@ -15,29 +15,14 @@
  */
 import { patientToTextureFromIjkToRAS, type Mat4 } from "@slicerlive/render/mat4.ts";
 import { ANAT_MASK, type CaseState, NEW, PREVIEW, REJ, SEL, type Vec3i } from "./case-state.ts";
+import { int16ToHalfTable, toHalfBits } from "./half.ts";
 
 const U = GPUTextureUsage;
-
-const F32 = new Float32Array(1), U32 = new Uint32Array(F32.buffer);
-function toHalfBits(v: number): number {
-  F32[0] = v;
-  const x = U32[0];
-  const sign = (x >>> 16) & 0x8000;
-  let exp = ((x >>> 23) & 0xff) - 127 + 15;
-  let mant = x & 0x7fffff;
-  if (exp <= 0) return sign;
-  if (exp >= 31) return sign | 0x7c00;
-  mant += 0x1000;
-  if (mant & 0x800000) { mant = 0; exp++; if (exp >= 31) return sign | 0x7c00; }
-  return sign | (exp << 10) | (mant >>> 13);
-}
-
-let int16Table: Uint16Array | null = null;
 
 export function createCtTexture(dev: GPUDevice, data: Int16Array, dims: Vec3i): { tex: GPUTexture; range: [number, number] } {
   const [dx, dy, dz] = dims;
   const tex = dev.createTexture({ size: [dx, dy, dz], dimension: "3d", format: "r16float", usage: U.TEXTURE_BINDING | U.COPY_DST });
-  if (!int16Table) { int16Table = new Uint16Array(65536); for (let i = -32768; i < 32768; i++) int16Table[i & 0xffff] = toHalfBits(i); }
+  const int16Table = int16ToHalfTable();
   const sliceVox = dx * dy, step = Math.max(1, Math.floor((32 << 20) / (sliceVox * 2)));
   let lo = Infinity, hi = -Infinity;
   for (let k = 0; k < dz; k += step) {
@@ -48,6 +33,19 @@ export function createCtTexture(dev: GPUDevice, data: Int16Array, dims: Vec3i): 
     for (let i = off; i < off + n; i += 97) { const v = data[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
   }
   return { tex, range: [lo, hi] };
+}
+
+/** The CT texture from data already converted to half floats (annotate/prep.ts): upload only. */
+export function createCtTextureFromHalf(dev: GPUDevice, half: Uint16Array, dims: Vec3i): GPUTexture {
+  const [dx, dy, dz] = dims;
+  const tex = dev.createTexture({ size: [dx, dy, dz], dimension: "3d", format: "r16float", usage: U.TEXTURE_BINDING | U.COPY_DST });
+  const sliceVox = dx * dy, step = Math.max(1, Math.floor((64 << 20) / (sliceVox * 2)));
+  for (let k = 0; k < dz; k += step) {
+    const k1 = Math.min(dz, k + step);
+    dev.queue.writeTexture({ texture: tex, origin: [0, 0, k] }, half.subarray(k * sliceVox, k1 * sliceVox),
+      { bytesPerRow: dx * 2, rowsPerImage: dy }, [dx, dy, k1 - k]);
+  }
+  return tex;
 }
 
 export class LabelTexture {
@@ -137,7 +135,8 @@ function uploadBox(dev: GPUDevice, tex: GPUTexture, src: Uint8Array, dims: Vec3i
 }
 
 /** The residual display: masked max code over the payload's residual bbox, normalised to [0,1]
- *  in log space from the storage floor. */
+ *  in log space from the storage floor. Created empty: the caller fills it (update) the first time
+ *  the heat layer is shown, which takes a couple of seconds for a whole scan. */
 export class ResidualTexture {
   readonly tex: GPUTexture;
   readonly p2t: Mat4;
@@ -156,7 +155,6 @@ export class ResidualTexture {
     for (let r = 0; r < 3; r++) sub[r * 4 + 3] = m[r * 4] * this.lo[0] + m[r * 4 + 1] * this.lo[1] + m[r * 4 + 2] * this.lo[2] + m[r * 4 + 3];
     this.p2t = patientToTextureFromIjkToRAS(sub, this.bdims);
     this.tex = dev.createTexture({ size: this.bdims, dimension: "3d", format: "r16float", usage: U.TEXTURE_BINDING | U.COPY_DST });
-    this.update(this.lo, this.hi);
   }
 
   /** Recompute + upload the display for a box (global ijk, clipped to the bbox), slab by slab. */
