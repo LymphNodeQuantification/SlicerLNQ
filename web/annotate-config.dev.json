@@ -1,0 +1,45 @@
+{
+ "db": "lnq-dev",
+ "dev": true,
+ "user": "pieper",
+ "cohort_id": "cohort:58566d06-146f-4ce9-b494-583b0b502af0",
+ "resolution_id": "cohortresolution:8cfb5837-4936-44ad-bbec-53c4ae0fe69b",
+ "cases": [
+  "MED_LYMPH_001",
+  "MED_LYMPH_021",
+  "MED_LYMPH_023",
+  "MED_LYMPH_047",
+  "MED_LYMPH_057",
+  "MED_LYMPH_087"
+ ],
+ "projects": {
+  "axillary": {
+   "project_id": "project:42d529c3-e87a-4a02-9253-e46fdcc29d42",
+   "predecessor": "project:9d987353-7a11-411a-8a92-3b28a177fcc8",
+   "protocol_id": "protocol:1042d0bb-cdad-4c5d-9927-e15fe9755beb",
+   "model": "axillary-v1",
+   "bit": 0
+  },
+  "mediastinal": {
+   "project_id": "project:ac1a71c9-4d77-4965-9b74-b97144fb012d",
+   "predecessor": "project:6ad8daf8-2c42-4dd5-bb40-5d9f22ac3435",
+   "protocol_id": "protocol:f7dec291-72e8-4cf7-85fa-588195291d93",
+   "model": "mediastinal-v1",
+   "bit": 1
+  },
+  "abdominopelvic": {
+   "project_id": "project:4c804a71-ff00-4d9d-944a-5503079578d0",
+   "predecessor": "project:9ab0132f-2763-4802-9cc6-f2bebf13b479",
+   "protocol_id": "protocol:94a7bc14-7633-4a28-ae16-9565fc7742fc",
+   "model": "abdominopelvic-v1",
+   "bit": 2
+  },
+  "inguinal": {
+   "project_id": "project:e6686592-53e2-4aea-ae01-1958bb995d2b",
+   "predecessor": "project:6df510d9-c66b-485d-9e09-5f4998151103",
+   "protocol_id": "protocol:ee20599b-ec5b-453c-adf4-d5693aa66fb3",
+   "model": "inguinal-v1",
+   "bit": 3
+  }
+ }
+}

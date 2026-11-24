@@ -1,0 +1,20 @@
+{
+  "$comment": [
+    "LNQ web app. SlicerLive is consumed as a resource, not vendored: it publishes no",
+    "packages (the @slicerlive/* names in its README are aspirational), so we point at a",
+    "sibling checkout and let esbuild inline it at bundle time. Override the location with",
+    "  deno run --config web/deno.json ...   after editing the paths below,",
+    "or keep a symlink at web/vendor/slicerlive -> your checkout.",
+    "Swap these for a JSR/npm version pin if SlicerLive ever ships one."
+  ],
+  "imports": {
+    "@slicerlive/render/": "../../../SlicerLive/render/",
+    "@slicerlive/logic/": "../../../SlicerLive/logic/"
+  },
+  "lint": {
+    "rules": { "tags": ["recommended"] }
+  },
+  "fmt": {
+    "lineWidth": 100
+  }
+}

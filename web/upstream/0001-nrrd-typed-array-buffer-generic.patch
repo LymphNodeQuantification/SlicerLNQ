@@ -1,0 +1,17 @@
+diff --git a/render/nrrd.ts b/render/nrrd.ts
+index 6137636..f2bd9bc 100644
+--- a/render/nrrd.ts
++++ b/render/nrrd.ts
+@@ -48,7 +48,11 @@ export async function parseNrrd(buf: Uint8Array): Promise<Nrrd> {
+   const little = (f["endian"] ?? "little").toLowerCase() !== "big";
+ 
+   // ---- decode the data block ----
+-  let raw = buf.subarray(end);
++  // Since TS 5.7 typed arrays are generic over their buffer, and plain `Uint8Array` means
++  // `Uint8Array<ArrayBufferLike>` -- which BodyInit rejects, because ArrayBufferLike admits
++  // SharedArrayBuffer. A subarray of a fetched/read buffer is always ArrayBuffer-backed, so
++  // narrowing here keeps `new Response(raw)` compiling with no runtime change.
++  let raw = buf.subarray(end) as Uint8Array<ArrayBuffer>;
+   if (encoding === "gzip" || encoding === "gz") {
+     raw = new Uint8Array(await new Response(new Response(raw).body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+   } else if (encoding !== "raw") {

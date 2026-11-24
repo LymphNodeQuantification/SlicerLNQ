@@ -25,3 +25,7 @@ CMakeFiles/
 *.pem
 *.key
 !*.pub.key
+
+# Web app build/dev artifacts
+web/dist/
+__pycache__/
