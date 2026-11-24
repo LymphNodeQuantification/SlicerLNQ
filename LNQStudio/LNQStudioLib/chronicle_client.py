@@ -568,7 +568,9 @@ class ChronicleClient:
             blob = self.get(blob_id)
         except ChronicleError:
             return None
-        for loc in blob.get("locations") or []:
+        locations = blob.get("locations") or []
+        # Local first: a hardlink into the cache costs nothing, a download costs the wire.
+        for loc in locations:
             if loc.get("kind") == "local-uri" and loc.get("value"):
                 p = self._local_path_from_uri(loc["value"])
                 if os.path.exists(p):
@@ -576,8 +578,49 @@ class ChronicleClient:
                     dst = self._cache_path_with_ext(sha256, ext)
                     self._ensure_cached_at(p, dst)
                     return dst if os.path.lexists(dst) else p
-        # TODO: swift / https fetch when those locations actually exist.
+        for loc in locations:
+            if loc.get("kind") in ("https", "swift") and loc.get("value"):
+                p = self._fetch_to_cache(sha256, loc["value"])
+                if p:
+                    return p
         return None
+
+    def _fetch_to_cache(self, sha256, url):
+        """Download a blob to the content-addressed cache, verifying the hash.
+
+        Blobs are immutable and named by their own digest, so the digest is checked before
+        the file is published into the cache -- a truncated or wrong download must not be
+        left behind looking like a valid cache entry. Downloads to a temp file in the same
+        directory and renames, so a concurrent reader never sees a partial file.
+        """
+        dst = self._cache_path_with_ext(sha256, self._ext_of(url))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = f"{dst}.part.{os.getpid()}"
+        h = hashlib.sha256()
+        try:
+            with self._session.get(url, stream=True, timeout=self.timeout) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(1 << 20):
+                        h.update(chunk)
+                        f.write(chunk)
+        except Exception as exc:            # network, HTTP, or disk
+            logging.warning("blob fetch failed for %s: %s", url, exc)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return None
+        actual = h.hexdigest()
+        if actual != sha256:
+            logging.warning("blob %s from %s hashed %s; discarding", sha256, url, actual)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return None
+        os.replace(tmp, dst)
+        return dst
 
     def resolve_ref(self, ref):
         """Return a local path for either shape of file reference:

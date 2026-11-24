@@ -25,6 +25,7 @@ except ImportError:
     import requests
 
 from LNQStudioLib.chronicle_client import ChronicleChangesWatcher, ChronicleError
+from LNQStudioLib import chronicle_health
 
 
 # Js2 status page (status.io). Same id the bin/jetstream-status.py uses.
@@ -93,9 +94,17 @@ class DashboardWindow(qt.QWidget):
             f"Open {_JS2_STATUS_HTML} in a browser for full details.")
         topRow.addWidget(self._js2StatusLabel)
 
+        # Chronicle box health (disk, backups, updates) from lnq-ops/health:chronicle,
+        # written every 15 min on the box by ops/lnq-backup/lnq_health.py -- so a filling
+        # disk or a stalled backup shows here instead of needing an SSH session.
+        self._chronicleHealthLabel = qt.QLabel("Chronicle: checking…")
+        self._chronicleHealthLabel.setStyleSheet("color: gray; padding: 0 6px;")
+        topRow.addWidget(self._chronicleHealthLabel)
+
         self._js2Timer = qt.QTimer(self)
         self._js2Timer.setInterval(5 * 60 * 1000)
         self._js2Timer.timeout.connect(self._refreshJs2Status)
+        self._js2Timer.timeout.connect(self._refreshChronicleHealth)
 
         outer.addLayout(topRow)
 
@@ -375,6 +384,7 @@ class DashboardWindow(qt.QWidget):
         self._liveLabel.setStyleSheet("color: #27ae60;")
         # Kick off Js2-status refresh now and arm the periodic timer.
         self._refreshJs2Status()
+        self._refreshChronicleHealth()
         self._js2Timer.start()
         self._ageTimer.start()
         self._liveStateTimer.start()
@@ -483,6 +493,18 @@ class DashboardWindow(qt.QWidget):
         tooltip_lines.append("")
         tooltip_lines.append(f"Click to open {_JS2_STATUS_HTML}")
         self._js2StatusLabel.toolTip = "\n".join(tooltip_lines)
+
+    def _refreshChronicleHealth(self):
+        """Read lnq-ops/health:chronicle with the admin session; never raises."""
+        client = self._owner.getClient()
+        if client is None:
+            return
+        doc, err = chronicle_health.fetch_health(client._session, client.base_url)
+        label, color, tip = chronicle_health.summarize(doc, err)
+        self._chronicleHealthLabel.text = label
+        weight = "" if color == "gray" else " font-weight: bold;"
+        self._chronicleHealthLabel.setStyleSheet(f"color: {color}; padding: 0 6px;{weight}")
+        self._chronicleHealthLabel.toolTip = tip
 
     # ----- refresh logic -----
 
