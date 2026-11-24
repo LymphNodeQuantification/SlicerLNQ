@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LNQ Annotate guide</title>
+<link rel="stylesheet" href="help.css">
+<script src="callouts.js" defer></script>
+</head>
+<body>
+<div class="topbar">
+  <b>LNQ Annotate · user guide</b>
+  <a href="cheatsheet.html" target="lnq-cheatsheet">cheat sheet</a>
+  <span class="sp"></span>
+  <a href="../lnq-annotate-worklist.html">back to the worklist</a>
+</div>
+
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <b>Contents</b>
+  <ol>
+    <li><a href="#about">What you are doing</a></li>
+    <li><a href="#signin">Signing in</a></li>
+    <li><a href="#worklist">The worklist</a></li>
+    <li><a href="#screen">The case screen</a></li>
+    <li><a href="#panel">The side panel</a></li>
+    <li><a href="#workflow">Reviewing a case, step by step</a></li>
+    <li><a href="#large">Step 1 · Large outputs</a></li>
+    <li><a href="#review">Step 2 · Fix each node</a>
+      <ul><li><a href="#remove">Removing false positives</a></li><li><a href="#paint">Painting and erasing</a></li></ul></li>
+    <li><a href="#hunt">Step 3 · Find missed nodes</a></li>
+    <li><a href="#finish">Step 4 · Complete and save</a></li>
+    <li><a href="#viewing">Viewing tips</a></li>
+    <li><a href="#saving">Saving, undo and sign-in</a></li>
+    <li><a href="#trouble">Troubleshooting</a></li>
+  </ol>
+</nav>
+
+<main>
+<h1>LNQ Annotate · user guide</h1>
+<p class="lede">How to review and correct the LNQ lymph-node segmentations, case by case. Keep the
+<a href="cheatsheet.html" target="lnq-cheatsheet">cheat sheet</a> open in another tab (press <kbd>?</kbd> in the app) for the keys.</p>
+
+<h2 id="about">1 · What you are doing</h2>
+<p>Each CT in the worklist has already been segmented by four LNQ models, one per lymph-node group:</p>
+<p><span class="sw ax"></span> axillary &nbsp; <span class="sw med"></span> mediastinal &nbsp; <span class="sw abd"></span> abdominopelvic &nbsp; <span class="sw ing"></span> inguinal</p>
+<p>A case opens showing every node the models found (their output at probability ≥ 0.5). Your job is to make each
+anatomy's segmentation <b>correct</b>:</p>
+<ul>
+  <li><b>Fix the extent</b> of nodes that are too big or too small.</li>
+  <li><b>Remove false positives</b>: things that are not lymph nodes (vessels, bowel, muscle…).</li>
+  <li><b>Add nodes the models missed.</b> The app helps you find them with the model's own low-probability signal.</li>
+  <li><b>Mark an anatomy complete</b> once every node of that anatomy in the scan is right.</li>
+</ul>
+<div class="note">
+  <p><b>Only anatomies marked complete become training labels.</b> Everything else you save is kept as work in
+  progress, so you can stop part-way through a case and come back to it.</p>
+</div>
+<p>There are two copies of the app with the same cases:</p>
+<ul>
+  <li><b>Practice</b> (<code>/annotate-dev/</code>): a scratch database. It shows a red <b>DEV</b> badge. Try things
+    here first; nothing you do here is used for training.</li>
+  <li><b>Production</b> (<code>/annotate/</code>): the real one. Saves here are the training labels.</li>
+</ul>
+<figure class="shot" data-shot="dev" data-fs="17">
+  <div class="frame"><img src="shots/dev.webp" alt="The practice worklist header with its red DEV badge" width="1100" height="120"></div>
+  <ol class="callouts one-col">
+    <li data-t="dev" data-at="560,80" data-label="Practice app">The red <b>DEV · lnq-dev</b> badge means you are in the practice app. Production has no badge.</li>
+  </ol>
+</figure>
+
+<h2 id="signin">2 · Signing in</h2>
+<p>The site is <a href="/auth/">lnq-chronicle.isomics.dev/auth/</a>. It works in current Chrome or Edge (Safari 26 also works).</p>
+<h3>The first time: set your password</h3>
+<p>Steve sends you a one-time link. Open it, choose a password, and you are signed in. The link works once and expires
+after 72 hours; if it has expired, ask for a new one.</p>
+<figure class="shot side" data-shot="invite">
+  <div class="frame"><img src="shots/invite.webp" alt="The set-your-password page" width="600" height="420"></div>
+  <ol class="callouts">
+    <li data-t="username" data-at="470,22" data-label="Your username">Your username (<b>idris</b>). You'll type it when you sign in.</li>
+    <li data-t="password" data-at="490,183" data-label="Password">At least 12 characters. A few unrelated words with spaces is easy to type and hard to guess.</li>
+    <li data-t="again" data-at="490,257" data-label="Again">The same password again.</li>
+    <li data-t="button" data-at="400,313" data-label="Done">Saves the password and signs you in.</li>
+  </ol>
+</figure>
+<h3>After that</h3>
+<figure class="shot side" data-shot="signin">
+  <div class="frame"><img src="shots/signin.webp" alt="The sign-in page" width="600" height="420"></div>
+  <ol class="callouts">
+    <li data-t="user" data-at="490,114" data-label="Username">Your username.</li>
+    <li data-t="password" data-at="490,189" data-label="Password">Your password.</li>
+    <li data-t="button" data-at="250,244" data-label="Sign in">Takes you to the page you were opening.</li>
+    <li data-t="forgot" data-at="400,375" data-label="Forgot it?">Ask Steve for a new link and set a new password.</li>
+  </ol>
+</figure>
+<p>You stay signed in for 7 days on that browser. After 5 wrong passwords that sign-in is paused for 15 minutes.</p>
+
+<h2 id="worklist">3 · The worklist</h2>
+<p>The worklist lists every case with its progress. It refreshes itself every minute.</p>
+<figure class="shot" data-shot="worklist">
+  <div class="frame"><img src="shots/worklist.webp" alt="The worklist: one row per case" width="1440" height="560"></div>
+  <ol class="callouts">
+    <li data-t="row" data-at="300,515" data-label="Click a case">Opens the case in its own window. Keep the worklist on one screen and the case on another; every case you open replaces the one in that window.</li>
+    <li data-t="ml" data-at="445,450" data-label="Model output">How much each model segmented (mL), in anatomy colours.</li>
+    <li data-t="pills progress" data-at="820,120" data-label="Status per anatomy">Each anatomy is <b>todo</b>, <b>in progress</b> (saved, not complete) or <b>complete</b>, with its saved version.</li>
+    <li data-t="flag" data-at="245,440" data-label="Large outputs">Big model outputs nobody has checked yet. See <a href="#large">Step 1</a>.</li>
+    <li data-t="nodes" data-at="1070,430" data-label="Your changes">What you've added, adjusted and removed in that case.</li>
+    <li data-t="guide cheat" data-at="1020,75" data-label="Help">This guide and the cheat sheet, each in its own tab.</li>
+    <li data-t="status" data-at="1290,110" data-label="Progress">Cases, saved anatomies and how many are complete, and which database (lnq = production).</li>
+  </ol>
+</figure>
+
+<h2 id="screen">4 · The case screen</h2>
+<figure class="shot" data-shot="case">
+  <div class="frame"><img src="shots/case.webp" alt="A case open: three views on the left, the side panel on the right" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="caseid" data-at="150,108" data-label="Case">The case you are in.</li>
+    <li data-t="flags" data-at="380,160" data-label="Large outputs to check">Click it to jump to the next one (see <a href="#large">Step 1</a>).</li>
+    <li data-t="worklist guide cheat" data-at="575,92" data-label="Worklist · help">Back to the worklist; this guide; the cheat sheet (<kbd>?</kbd>).</li>
+    <li data-t="who" data-at="1000,19" data-label="You">Who is signed in, and <b>sign out</b>. "view only" here means you can't save.</li>
+    <li data-t="status" data-at="1185,19" data-label="Status">Loading progress; errors show here in red.</li>
+    <li data-t="slicelabel" data-at="190,62" data-label="Slice">The slice you are on, out of how many.</li>
+    <li data-t="axial" data-at="120,250" data-label="Axial (main view)" data-style="tag">The main view. Step through it slice by slice with <kbd>↑</kbd> <kbd>↓</kbd>.</li>
+    <li data-t="coronal" data-at="1040,405" data-label="Coronal" data-style="tag">Coronal and sagittal views follow wherever you click.</li>
+    <li data-t="sagittal" data-at="1040,830" data-label="Sagittal" data-style="tag">The arrow keys and wheel step whichever view the mouse is over.</li>
+    <li data-t="node" data-at="560,300" data-label="A node (colour = anatomy)">Each node is outlined and filled in its anatomy's colour.</li>
+    <li data-t="probe" data-at="430,760" data-label="Under the mouse">What is under the mouse: voxel, HU, which segmentation (model or added by you) and each model's probability there.</li>
+    <li data-t="nodebox" data-at="1092,92">The <b>Node</b> box: tips while you look around; the node editor once you click a node.</li>
+    <li data-t="large" data-at="1092,392">Large outputs to keep or remove.</li>
+    <li data-t="cands" data-at="1092,500">Candidates: places the models may have missed.</li>
+    <li data-t="footer" data-at="1420,878">A reminder of the main keys.</li>
+  </ol>
+</figure>
+<p><b>Colours:</b> each anatomy has its colour (<span class="sw ax"></span><span class="sw med"></span><span class="sw abd"></span><span class="sw ing"></span>).
+A brighter shade means a node you added or changed. <span class="sw rej"></span> Red marks a removed false positive.
+A white outline is the node you are editing. The optional <span class="sw heat"></span> heat layer shows
+model probability that isn't in any segmentation yet.</p>
+
+<h2 id="panel">5 · The side panel</h2>
+<p>The panel scrolls if your screen is shorter than this.</p>
+<figure class="shot side" data-shot="panel" data-margin="0 0 250 0" data-fs="15">
+  <div class="frame"><img src="shots/panel.webp" alt="The side panel, top to bottom" width="340" height="1244"></div>
+  <ol class="callouts">
+    <li data-t="nodebox" data-at="470,150" data-label="Node">Tips, or the editor for the node you clicked (<a href="#review">Step 2</a>).</li>
+    <li data-t="removemode" data-at="470,288" data-label="Remove mode r">Click nodes to remove them as false positives (<a href="#remove">Removing</a>).</li>
+    <li data-t="large" data-at="470,365" data-label="Large outputs">Nodes at or above the flag size, each to keep or remove (<a href="#large">Step 1</a>).</li>
+    <li data-t="candslider" data-at="470,470" data-label="Candidate threshold">How faint a model signal to list as a candidate.</li>
+    <li data-t="candlist" data-at="470,620" data-label="Candidates">Possible missed or under-segmented nodes; <kbd>n</kbd>/<kbd>p</kbd> step through them (<a href="#hunt">Step 3</a>).</li>
+    <li data-t="segs" data-at="470,840" data-label="Segmentations">Per anatomy: show/hide, volume, clear, and the <b>complete</b> box (<a href="#finish">Step 4</a>).</li>
+    <li data-t="display" data-at="470,1030" data-label="Display">Overlay layers, fill opacity, zoom and window preset (<a href="#viewing">Viewing tips</a>).</li>
+    <li data-t="casebox" data-at="470,1180" data-label="Case">Notes, Save, Save &amp; next, Undo.</li>
+  </ol>
+</figure>
+
+<h2 id="workflow">6 · Reviewing a case, step by step</h2>
+<p>A suggested order for each case. You can save at any point and come back.</p>
+<ol class="steps">
+  <li><b>Large outputs first</b>: keep the real ones, remove the rest. <a href="#large">Details</a></li>
+  <li><b>Step through the scan</b> with <kbd>↑</kbd> <kbd>↓</kbd> and fix each node you pass: adjust its extent, remove it, or paint/erase. <a href="#review">Details</a></li>
+  <li><b>Find missed nodes</b>: click an unlabeled node, or work down the candidates list. <a href="#hunt">Details</a></li>
+  <li><b>Mark each finished anatomy complete</b>, add a note if useful, and <b>Save &amp; next</b>. <a href="#finish">Details</a></li>
+</ol>
+<p>Hiding the overlays now and then (<kbd>space</kbd>) helps you judge a node's edge against the CT itself.</p>
+
+<h2 id="large">7 · Step 1 · Large outputs: keep or remove</h2>
+<p>Very big model outputs are often false positives (bowel, vessels, muscle), but some are real bulky nodal masses.
+Every output at or above the flag size (50 mL unless you change it) is listed until you decide.</p>
+<ol class="steps">
+  <li>Click the orange <b>⚠ large output</b> text in the header, or a row in <b>Large outputs</b>. The views zoom to that node and the node editor opens.</li>
+  <li>Look at it in all three views (and in 3D).</li>
+  <li>If it is real, press <b>Keep: true positive</b> (<kbd>k</kbd>). If only part of it is real, fix it first (extent, erase, or remove the false part), then keep it.</li>
+  <li>If it is not a node, press <b>Remove node</b>, or <b>remove</b> in the list.</li>
+</ol>
+<figure class="shot" data-shot="large">
+  <div class="frame"><img src="shots/large.webp" alt="A 73 mL output framed in the views, with Keep and Remove in the node editor" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="flags" data-at="420,95" data-label="Click: next large output">The header lists what is still unchecked.</li>
+    <li data-t="nodeax" data-at="170,330" data-label="The flagged node">Framed in every view.</li>
+    <li data-t="note" data-at="975,150" data-label="Why it's listed">Its size versus the flag size.</li>
+    <li data-t="bkeep bremove" data-at="960,400" data-label="Keep (k) or Remove node">Your decision. <kbd>k</kbd> again takes a keep back.</li>
+    <li data-t="keep remove" data-at="960,745" data-label="Or decide in the list">The same choice from the list. A removed one gets a <b>restore</b> button.</li>
+    <li data-t="fpml" data-at="960,640" data-label="Flag size">Lists outputs at least this big. Your browser remembers it.</li>
+    <li data-t="banner" data-at="320,765" data-label="What mode you're in">The banner always shows the current mode and its keys.</li>
+  </ol>
+</figure>
+<div class="note"><p>If you mark an anatomy complete while some of its large outputs are undecided, the app asks you to confirm.
+The goal is that every voxel in a complete label is a real node.</p></div>
+
+<h2 id="review">8 · Step 2 · Fix each node</h2>
+<p>Step through the axial slices with <kbd>↑</kbd> <kbd>↓</kbd> (<kbd>PgUp</kbd> <kbd>PgDn</kbd> jump 10). For each node you pass:</p>
+<ul>
+  <li><b>Correct</b>: leave it.</li>
+  <li><b>Wrong size</b>: click it and drag the <b>extent</b> slider.</li>
+  <li><b>Not a node</b>: remove it (<a href="#remove">below</a>).</li>
+  <li><b>Wrong anatomy</b>: click it and press <kbd>1</kbd>–<kbd>4</kbd> (axillary, mediastinal, abdominopelvic, inguinal).</li>
+</ul>
+<h3>Adjusting a node's extent</h3>
+<ol class="steps">
+  <li><b>Click the node.</b> The node editor opens (<b>ADJUSTING NODE</b>) and the other views jump to it. <kbd>z</kbd> zooms in on it.</li>
+  <li><b>Drag the extent slider</b> until the outline matches the node. Left (lower p) makes it bigger, right (higher p) smaller. It grows along the model's own probability, so it follows the node's shape.</li>
+  <li><b>Done</b> (<kbd>⏎</kbd> Enter) applies it. <b>Cancel</b> (<kbd>esc</kbd>) puts the node back as it was.</li>
+</ol>
+<figure class="shot" data-shot="edit">
+  <div class="frame"><img src="shots/edit.webp" alt="Adjusting a node: preview outline in the views, extent slider in the panel" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="nodeax" data-at="230,190" data-label="Preview of the new extent">The white outline is what the node will become.</li>
+    <li data-t="nodecor nodesag" data-at="690,600" data-label="Same node, other views">Check the extent in every direction.</li>
+    <li data-t="chips" data-at="985,125" data-label="Anatomy (1–4)">Wrong anatomy? Click another, or press <kbd>1</kbd>–<kbd>4</kbd>.</li>
+    <li data-t="extent" data-at="960,190" data-label="Extent slider">The probability cut-off for this node, with its size in mL.</li>
+    <li data-t="paint erase" data-at="975,245" data-label="Paint b · Erase e">For edges the slider can't get right (<a href="#paint">Painting</a>).</li>
+    <li data-t="done cancel" data-at="960,300" data-label="Done ⏎ · Cancel esc">Apply, or put everything back as it was.</li>
+    <li data-t="keep remove" data-at="975,400" data-label="Keep (k) · Remove node">Decide a large output, or remove this node as a false positive.</li>
+    <li data-t="view3d" data-at="985,505" data-label="3D: drag to rotate">The whole node in 3D, its neighbours shown faintly.</li>
+    <li data-t="banner" data-at="330,765" data-label="Mode and keys">What you are doing and the keys that apply.</li>
+  </ol>
+</figure>
+<div class="note"><p><b>Clicking anywhere else applies the current edit first</b> (like Done). Use <kbd>esc</kbd> if you want to throw it away.</p></div>
+
+<h3 id="remove">Removing false positives</h3>
+<p>Two ways:</p>
+<ul>
+  <li>While editing a node: <b>Remove node</b>.</li>
+  <li><b>Remove mode</b> (<kbd>r</kbd>, or <b>Remove nodes…</b>): every click removes the node under it. The banner turns red.
+    Press <kbd>r</kbd> or <kbd>esc</kbd> to leave remove mode.</li>
+</ul>
+<p>If the click lands on a <b>fused</b> blob (a false positive merged with a real node), the app splits it along the
+model's probability valley and removes only the part you clicked. Check the result; <kbd>u</kbd> undoes it.</p>
+<figure class="shot" data-shot="remove">
+  <div class="frame"><img src="shots/remove.webp" alt="Remove mode: a removed node shown in red" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="banner" data-at="560,770" data-label="Remove mode is on">Red banner: each click removes a node.</li>
+    <li data-t="removed" data-at="250,200" data-label="Removed: shown in red">Removed false positives stay visible in red (toggle with <kbd>x</kbd>).</li>
+    <li data-t="toast" data-at="700,150" data-label="What happened">A short message after each action, with how to undo it.</li>
+    <li data-t="modebtn" data-at="985,330" data-label="Remove nodes… r">Turns remove mode on and off.</li>
+  </ol>
+</figure>
+<p>Removed nodes are saved too, as false positives, so they can teach the model what is <i>not</i> a node.</p>
+
+<h3 id="paint">Painting and erasing</h3>
+<p>When the extent slider can't get an edge right (a node touching a vessel, say), refine it by hand:</p>
+<ol class="steps">
+  <li>Click the node, then press <kbd>b</kbd> (paint) or <kbd>e</kbd> (erase). Press it again to stop.</li>
+  <li>Drag in any view. The outline under the mouse shows exactly which voxels the brush will change. Set its size with the <b>brush</b> slider (1–12 mm).</li>
+  <li><b>Done</b> (<kbd>⏎</kbd>) when it looks right. <b>Cancel</b> (<kbd>esc</kbd>) undoes all the painting in this edit.</li>
+</ol>
+<figure class="shot" data-shot="paint">
+  <div class="frame"><img src="shots/paint.webp" alt="Painting: the brush outline next to a node" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="cursor" data-at="640,620" data-label="Brush footprint">Exactly the voxels a dab here would change.</li>
+    <li data-t="stroke" data-at="330,330" data-label="Painted (brighter)">Your painting, in the brighter shade.</li>
+    <li data-t="paint erase" data-at="975,245" data-label="Paint b · Erase e">The active tool is highlighted.</li>
+    <li data-t="brush" data-at="1000,320" data-label="Brush size">Radius in mm.</li>
+    <li data-t="note" data-at="975,180" data-label="Extent locked">After painting, the extent slider no longer applies to this node.</li>
+  </ol>
+</figure>
+<p>To paint a node where the models found nothing at all, click there: the app switches to painting and asks you to pick the anatomy (<kbd>1</kbd>–<kbd>4</kbd>).</p>
+
+<h2 id="hunt">9 · Step 3 · Find missed nodes</h2>
+<h3>Click an unlabeled node</h3>
+<p>If you see a node with no outline, click it. The app finds the strongest model probability within 3 mm of your click and
+grows a node from it, in that model's anatomy (<b>ADDING A NODE</b>). Then, as for adjusting:
+drag the <b>extent</b> slider until the outline fits, fix the anatomy with <kbd>1</kbd>–<kbd>4</kbd> if needed, and press <kbd>⏎</kbd>.</p>
+<figure class="shot" data-shot="add">
+  <div class="frame"><img src="shots/add.webp" alt="Adding a node from a candidate" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="nodeax nodecor" data-at="330,250" data-label="The new node (preview)">Grown from the model's probability around the spot you picked.</li>
+    <li data-t="extent" data-at="960,195" data-label="Fit it with the slider">Lower p grows it, higher p shrinks it. Its size is at the right.</li>
+    <li data-t="chips" data-at="985,125" data-label="Anatomy (1–4)">The model it came from; change it if you disagree.</li>
+    <li data-t="done cancel" data-at="960,320" data-label="Done ⏎ adds it">Or Cancel (<kbd>esc</kbd>) if it isn't a node.</li>
+    <li data-t="row" data-at="975,790" data-label="The candidate you picked">Highlighted in the list; <kbd>n</kbd> goes to the next.</li>
+  </ol>
+</figure>
+<h3>Work down the candidates list</h3>
+<p><b>Candidates</b> are places where a model gave some probability but the segmentation has little or nothing:
+nodes it may have missed (<b>new</b>) or under-segmented (<b>grows</b>, with how much it already overlaps).</p>
+<ol class="steps">
+  <li>Set the <b>model probability</b> slider. Lower finds fainter signals but lists more.</li>
+  <li>Click a row, or press <kbd>n</kbd> / <kbd>p</kbd> for next / previous. The views jump there and the node editor opens at that threshold.</li>
+  <li>If it is a node, fit the extent and press <kbd>⏎</kbd>. If not, press <kbd>esc</kbd> and go to the next.</li>
+</ol>
+<p>Turn on <b>residual heat</b> (<kbd>h</kbd>) to see all of that remaining probability in the views at once.</p>
+<figure class="shot" data-shot="candidates">
+  <div class="frame"><img src="shots/candidates.webp" alt="The candidates list with the residual heat layer on" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="heat" data-at="300,250" data-label="Residual heat (h)">Probability not in any segmentation yet, in cyan.</li>
+    <li data-t="slider thr" data-at="960,520" data-label="Threshold">The lowest probability listed.</li>
+    <li data-t="size" data-at="980,575" data-label="Size range (mL)">Ignore specks and huge regions.</li>
+    <li data-t="row" data-at="960,680" data-label="Click a row (n / p)">Anatomy, peak probability, size, and <b>new</b> or <b>grows</b>.</li>
+    <li data-t="count" data-at="1322,488">How many candidates there are at this threshold.</li>
+  </ol>
+</figure>
+
+<h2 id="finish">10 · Step 4 · Complete, notes, save</h2>
+<figure class="shot side" data-shot="finish" data-margin="190 10 230 0" data-fs="15">
+  <div class="frame"><img src="shots/finish.webp" alt="The Segmentations, Display and Case sections" width="323" height="491"></div>
+  <ol class="callouts">
+    <li data-t="show" data-at="-95,40" data-label="Show / hide">Show or hide one anatomy.</li>
+    <li data-t="ml" data-at="420,20" data-label="Volume">Its total volume now.</li>
+    <li data-t="clear" data-at="430,80" data-label="Clear (⇧1–4)">The whole anatomy is a true negative: no real nodes of that group in this scan.</li>
+    <li data-t="complete" data-at="430,140" data-label="Complete">Every node of this anatomy is labeled. Only complete anatomies become training labels.</li>
+    <li data-t="all" data-at="-95,178" data-label="All complete">Ticks all four.</li>
+    <li data-t="notes" data-at="-95,420" data-label="Notes">Anything worth telling the reviewer; saved with the case.</li>
+    <li data-t="state" data-at="430,385" data-label="Save status">"unsaved changes", "saved … v3", or an error.</li>
+    <li data-t="save next" data-at="-95,475" data-label="Save / Save & next">Save (<kbd>s</kbd>), or save and open the next case.</li>
+    <li data-t="undo" data-at="430,472" data-label="Undo u">Undo the last change (also <kbd>⌘Z</kbd>).</li>
+  </ol>
+</figure>
+<p><b>Complete means every node of that anatomy in this scan is correctly labeled</b>, including "there are none"
+(then use <b>clear</b> if the model found something, or just tick complete if it found nothing).
+An anatomy that isn't complete is saved as <i>in progress</i> and not used for training.</p>
+
+<h2 id="viewing">11 · Viewing tips</h2>
+<table class="keys">
+  <tr><th>To</th><th>Do</th></tr>
+  <tr><td>Step slices</td><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd> (×10), or the mouse wheel. They act on the view under the mouse.</td></tr>
+  <tr><td>Zoom</td><td><kbd>⌘</kbd> + wheel; <kbd>z</kbd> zooms in on the current node, and again back to the whole scan. With <b>link zoom</b> on, all three views zoom together.</td></tr>
+  <tr><td>Pan</td><td><kbd>shift</kbd> + drag.</td></tr>
+  <tr><td>See the CT without overlays</td><td><kbd>space</kbd> (again to bring them back).</td></tr>
+  <tr><td>Show / hide layers</td><td><kbd>m</kbd> model output · <kbd>a</kbd> added/changed by you · <kbd>x</kbd> removed false positives · <kbd>h</kbd> residual heat.</td></tr>
+  <tr><td>Overlay strength</td><td>The <b>fill</b> slider (outlines stay).</td></tr>
+  <tr><td>Window / level</td><td>The preset menu (CT-Abdomen by default).</td></tr>
+  <tr><td>Read a voxel</td><td>Hover: HU, which segmentation, and each model's probability.</td></tr>
+</table>
+
+<h2 id="saving">12 · Saving, undo and sign-in</h2>
+<ul>
+  <li><b>Save</b> (<kbd>s</kbd> or <kbd>⌘S</kbd>) writes a new version of every anatomy you changed. Nothing is overwritten:
+    earlier versions stay, and your name and the time are recorded.</li>
+  <li><b>Reopening a case</b> loads your latest saved work, so you can continue where you stopped.</li>
+  <li><b>Leaving with unsaved changes</b>: the browser asks before closing the tab.</li>
+  <li><b>Undo</b> (<kbd>u</kbd> or <kbd>⌘Z</kbd>) steps back one change at a time, including removals and painting.
+    Inside an edit, undoing past its start cancels the edit.</li>
+  <li><b>Everything you do is logged</b> with timestamps (clicks, slider moves, views) and saved with the case. It helps improve the tool.</li>
+</ul>
+<h3>"Your sign-in has expired"</h3>
+<figure class="shot" data-shot="expired">
+  <div class="frame"><img src="shots/expired.webp" alt="The sign-in expired prompt over a case" width="1440" height="900"></div>
+  <ol class="callouts one-col">
+    <li data-t="go" data-at="800,640" data-label="Sign in again">Your work in the tab is kept. Sign in again in the small window that opens; a save that was interrupted then finishes by itself.</li>
+  </ol>
+</figure>
+
+<h2 id="trouble">13 · Troubleshooting</h2>
+<table class="keys">
+  <tr><th>Problem</th><th>What to do</th></tr>
+  <tr><td>"WebGPU not available"</td><td>Use current Chrome or Edge (or Safari 26). Make sure hardware acceleration is on in the browser settings.</td></tr>
+  <tr><td>A case is slow to open</td><td>The first open downloads its CT (about 190 MB). The next case downloads in the background, so <b>Save &amp; next</b> is quicker.</td></tr>
+  <tr><td>Keys do nothing</td><td>A text box has the cursor (the notes, or a size box). Click on a view first.</td></tr>
+  <tr><td>"view only" next to your name</td><td>Your account can't save in this app. Production is view-only for reviewers; check you are signed in as yourself.</td></tr>
+  <tr><td>"SAVE FAILED"</td><td>Your work is still in the tab. Check the network and press Save again; if it keeps failing, tell Steve what the status line says.</td></tr>
+  <tr><td>Forgot your password, or "Too many failed attempts"</td><td>Wait 15 minutes, or ask Steve for a new link.</td></tr>
+  <tr><td>A pop-up blocker stops "Sign in again"</td><td>Allow pop-ups for lnq-chronicle.isomics.dev, then press it again.</td></tr>
+</table>
+
+<footer class="attrib">
+  Screenshots: case MED_LYMPH_061 from the CT Lymph Nodes collection (The Cancer Imaging Archive, via NCI Imaging Data
+  Commons), CC BY 3.0. Re-capture them with <code>web/help/capture-shots.ts</code> after the app changes.
+</footer>
+</main>
+</div>
+</body>
+</html>
