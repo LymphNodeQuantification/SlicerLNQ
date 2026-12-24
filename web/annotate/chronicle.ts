@@ -40,9 +40,15 @@ export async function getDoc(id: string) {
   return r.status === 200 ? r.json : null;
 }
 
-/** Store bytes as blob:<sha256> with its attachment, in one write; returns the blob id. Idempotent:
- *  the id is the content hash, so a second save of the same bytes finds it already there (409). */
-export async function putBlob(cfg: AnnotateConfig, sha: string, bytes: Uint8Array, name: string, mime: string): Promise<string> {
+/** A stored Blob: its id, and the name its bytes are attached under. */
+export interface BlobRef { id: string; attachment: string }
+
+/** Store bytes as blob:<sha256> with its attachment, in one write. Idempotent: the id is the content
+ *  hash, so a second save of the same bytes finds it already there (409) -- possibly attached under
+ *  ANOTHER name, when another case wrote the same bytes (an anatomy's markups with no points is the
+ *  same file in every case). The bytes are the same either way, so that blob is used, and the
+ *  caller records the attachment name it really has (BlobRef.attachment). */
+export async function putBlob(cfg: AnnotateConfig, sha: string, bytes: Uint8Array, name: string, mime: string): Promise<BlobRef> {
   const id = `blob:${sha}`;
   const doc = {
     _id: id, type: "Blob", name, version: 1, predecessor: null,
@@ -58,10 +64,12 @@ export async function putBlob(cfg: AnnotateConfig, sha: string, bytes: Uint8Arra
   const body = new Uint8Array(head.length + bytes.length + tail.length);
   body.set(head); body.set(bytes, head.length); body.set(tail, head.length + bytes.length);
   const r = await couch("PUT", enc(id), body as BodyInit, `multipart/related;boundary="${boundary}"`);
-  if (r.status === 201 || r.status === 202) return id;
+  if (r.status === 201 || r.status === 202) return { id, attachment: name };
   if (r.status === 409) {
     const have = await getDoc(id) as { _attachments?: Record<string, unknown> } | null;
-    if (have?._attachments?.[name]) return id;          // already stored
+    const atts = Object.keys(have?._attachments ?? {});
+    if (atts.includes(name)) return { id, attachment: name };    // already stored, same name
+    if (atts.length) return { id, attachment: atts[0] };          // the same bytes, stored for another case
     throw new Error(`blob ${name}: ${id} exists without its attachment`);
   }
   throw new Error(`blob ${name}: HTTP ${r.status} ${JSON.stringify(r.json)}`);

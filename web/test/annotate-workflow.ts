@@ -176,7 +176,7 @@ if (newC2) {
 if (Deno.args.includes("--save")) {
   const sums = await ev(`(() => { const s = __lnqa.st, out = [0,0,0,0]; for (let i = 0; i < s.n; i++) { const v = s.seg[i] & 15; for (let b = 0; b < 4; b++) if (v & (1<<b)) out[b]++; } return out; })()`);
   await ev(`__lnqa.save(false)`);
-  console.log(`  ${await ev("document.getElementById('save-state').textContent")}`);
+  console.log(`  ${await ev("document.getElementById('save-state').textContent")} · ${await ev("document.getElementById('status').textContent")}`);
   await send("Page.reload", {}); await sleep(800);
   await waitFor("globalThis.__lnqa?.ready === true");
   const sums2 = await ev(`(() => { const s = __lnqa.st, out = [0,0,0,0]; for (let i = 0; i < s.n; i++) { const v = s.seg[i] & 15; for (let b = 0; b < 4; b++) if (v & (1<<b)) out[b]++; } return out; })()`);

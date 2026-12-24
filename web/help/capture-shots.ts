@@ -191,7 +191,7 @@ if (want("case") || want("panel")) {
     });
   }
   if (want("panel")) {
-    await size(1440, 1520);
+    await size(1440, 1760);                                         // tall enough for the whole panel
     await sleep(600);
     const a = await ev("(() => { const r = document.querySelector('aside').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()");
     const caseBottom = await ev(`${sec("save")}.getBoundingClientRect().bottom`);
@@ -200,7 +200,8 @@ if (want("case") || want("panel")) {
       large: sec("fp-ml"), fpml: "document.getElementById('fp-ml')", largelist: "document.getElementById('large')",
       cands: sec("cand-slider"), candslider: "document.getElementById('cand-slider')", candlist: "document.getElementById('cands')",
       candsize: "document.getElementById('cand-min').parentElement",
-      segs: sec("anat-body"), display: sec("ly-model"), casebox: sec("save"),
+      rulers: sec("ruler-body"), rulerbtn: "document.getElementById('b-ruler2')", rulerbtn1: "document.getElementById('b-ruler')",
+      segs: sec("anat-body"), display: sec("ly-model"), style: "document.getElementById('st-outline').parentElement", casebox: sec("save"),
     }, { x: a[0], y: a[1], w: a[2], h: Math.min(a[3], caseBottom - a[1] + 10) });
   }
 }
@@ -241,6 +242,40 @@ if (want("edit")) {
     nodesag: at("sagittal", ijk), zoom: "document.getElementById('zoom-toggle')",
   });
   await ev("__lnqa.cancel(), 1");
+}
+
+// ── rulers: measure a node, name it, the list ────────────────────────────────────
+if (want("ruler")) {
+  await size(1440, 900);
+  await openCase();
+  const ijk = [349, 234, 108];
+  await ev(`__lnqa.clickIjk(${JSON.stringify(ijk)}), 1`); await sleep(500);
+  await key("z"); await sleep(900);
+  await key("Escape"); await sleep(400);                            // the zoom stays
+  // across the node on the slice shown (z centres the views on the node's box), through its middle, edge to edge
+  const r = await ev(`(() => { const st = __lnqa.st, k = __lnqa.sliceIndex(), [x0, y0, k0] = ${JSON.stringify(ijk)};
+    const b = st.bitAt(st.index(x0, y0, k0)), comp = st.component(b, st.index(x0, y0, k0)), m = 1 << b;
+    let n = 0, sy = 0; for (const i of comp) { const p = st.ijkOf(i); if (p[2] === k) { n++; sy += p[1]; } }
+    const y = Math.round(sy / n); let lo = 1e9, hi = -1;
+    for (let x = 0; x < st.dims[0]; x++) if (st.seg[st.index(x, y, k)] & m) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+    return { y, k, lo, hi }; })()`) as { y: number; k: number; lo: number; hi: number };
+  const [ax, ay] = await pt("axial", [r.lo - 0.5, r.y, r.k]);
+  const [bx, by] = await pt("axial", [r.hi + 0.5, r.y, r.k]);
+  await key("c"); await sleep(300);
+  await mouse("mouseMoved", ax, ay); await mouse("mousePressed", ax, ay, { button: "left", buttons: 1, clickCount: 1 });
+  for (let i = 1; i <= 10; i++) await mouse("mouseMoved", ax + (bx - ax) * i / 10, ay + (by - ay) * i / 10, { button: "left", buttons: 1 });
+  await mouse("mouseReleased", bx, by, { button: "left", clickCount: 1 }); await sleep(300);
+  await key("c"); await sleep(300);
+  await ev("document.querySelector('#ruler-body button[data-ren]').click(), 1"); await sleep(200);
+  await send("Input.insertText", { text: "short axis" });
+  await key("Enter"); await sleep(300);
+  await mouse("mouseMoved", bx, by); await sleep(400);              // hover its end: the grab handle
+  await shot("ruler", {
+    line: `[${(ax + bx) / 2}, ${(ay + by) / 2}]`, end2: `[${bx}, ${by}]`, label: `[${bx + 60}, ${by - 16}]`,
+    row: "document.querySelector('#ruler-body tr')", rename: "document.querySelector('#ruler-body button[data-ren]')",
+    del: "document.querySelector('#ruler-body button[data-del]')", btn: "document.getElementById('b-ruler2')",
+    list: "document.getElementById('rulers')", count: "document.getElementById('ruler-count')",
+  });
 }
 
 // ── hunting for missed nodes: candidates + residual heat ────────────────────────
@@ -329,7 +364,7 @@ if (want("paint")) {
 
 // ── finishing a case: complete + save (side-panel close-up) ─────────────────────
 if (want("finish")) {
-  await size(1440, 1520);
+  await size(1440, 1760);                                           // the whole panel on screen, the Case section included
   await openCase();
   await ev("__lnqa.keepLarge(0), 1"); await sleep(400);
   await ev(`(() => { const c = document.querySelector("#anat-body input[data-complete='3']"); c.click(); return 1; })()`);

@@ -61,13 +61,13 @@
       <li data-t="worklist guide cheat" data-at="600,90">Worklist · user guide · this cheat sheet (<kbd>?</kbd>).</li>
       <li data-t="who" data-at="850,80">You · <b>view only</b> if you can't save · sign out.</li>
       <li data-t="axial" data-at="80,230" data-style="tag">Axial, the main view. <kbd>↑</kbd><kbd>↓</kbd> step slices.</li>
-      <li data-t="coronal" data-at="1060,240" data-style="tag">Coronal and sagittal: jump to wherever you click.</li>
+      <li data-t="coronal" data-at="1060,240" data-style="tag">Coronal and sagittal: jump to wherever you click. Double-click any view to enlarge it.</li>
       <li data-t="node" data-at="560,330">A node, in its anatomy's colour. <b>Click it</b> to edit it.</li>
       <li data-t="probe" data-at="300,770">Under the mouse: HU, segmentation, each model's probability.</li>
       <li data-t="nodebox" data-at="1080,110">Node: tips, or the editor (extent, paint/erase, Done, Keep, Remove).</li>
-      <li data-t="large" data-at="1080,400">Large outputs: keep (real) or remove each one.</li>
-      <li data-t="cands" data-at="1080,520">Candidates: possible missed nodes; <kbd>n</kbd>/<kbd>p</kbd>.</li>
-      <li data-t="footer" data-at="1410,876">Key reminder. Below the candidates (scroll): Segmentations, Display, Case.</li>
+      <li data-t="large" data-at="1080,450">Large outputs: keep (real) or remove each one.</li>
+      <li data-t="cands" data-at="1080,580">Candidates: possible missed nodes; <kbd>n</kbd>/<kbd>p</kbd>.</li>
+      <li data-t="footer" data-at="1410,876">Key reminder. Below the candidates (scroll): Rulers, Segmentations, Display, Case.</li>
     </ol>
   </figure>
 
@@ -76,7 +76,8 @@
       <h2>The rest of the panel</h2>
       <ul class="tight">
         <li><b>Segmentations</b>: per anatomy, show/hide, volume, <b>clear</b> (all true negative), <b>complete</b>.</li>
-        <li><b>Display</b>: layers (model, yours, removed, heat), fill, link zoom, zoom, window preset.</li>
+        <li><b>Rulers</b> (<kbd>c</kbd>): your measurements; click one to go to it, rename, ×.</li>
+        <li><b>Display</b>: layers (model, yours, removed, heat), fill or outline (<kbd>o</kbd>), link zoom, zoom, window preset.</li>
         <li><b>Case</b>: notes, <b>Save</b>, <b>Save &amp; next</b>, Undo, and the save status.</li>
       </ul>
     </div>
@@ -90,7 +91,8 @@
       <ul class="tight">
         <li>Brighter shade: added or changed by you.</li>
         <li><span class="sw rej"></span>Red: removed false positive.</li>
-        <li>White outline: the node you are editing (preview).</li>
+        <li>White: the node you are editing; a new node's extent.</li>
+        <li><b>Crawling dashes</b>: the slider's extent (colour: as it was).</li>
         <li><span class="sw heat"></span>Heat (<kbd>h</kbd>): probability not yet segmented.</li>
       </ul>
     </div>
@@ -116,40 +118,40 @@
   <div class="cols">
     <table class="keys">
       <tr class="grp"><td colspan="2">Move around</td></tr>
-      <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>previous / next slice (view under the mouse)</td></tr>
-      <tr><td><kbd>PgUp</kbd> <kbd>PgDn</kbd></td><td>10 slices</td></tr>
-      <tr><td>wheel</td><td>step slices</td></tr>
-      <tr><td><kbd>⌘</kbd> + wheel</td><td>zoom</td></tr>
+      <tr><td><kbd>↑</kbd><kbd>↓</kbd> <kbd>PgUp</kbd><kbd>PgDn</kbd></td><td>slice (×10), in the view under the mouse</td></tr>
+      <tr><td>wheel · <kbd>⌘</kbd>+wheel</td><td>step slices · zoom</td></tr>
       <tr><td><kbd>shift</kbd> + drag</td><td>pan</td></tr>
       <tr><td><kbd>z</kbd></td><td>zoom to the node / back to the whole scan</td></tr>
       <tr><td><kbd>space</kbd></td><td>hide / show all overlays</td></tr>
+      <tr><td>double-click</td><td>enlarge a view (3D too) / back</td></tr>
+      <tr><td><kbd>shift</kbd> + move</td><td>other views jump there (no button)</td></tr>
       <tr class="grp"><td colspan="2">Find</td></tr>
       <tr><td><kbd>n</kbd> <kbd>p</kbd></td><td>next / previous candidate</td></tr>
       <tr><td><kbd>h</kbd></td><td>residual heat layer</td></tr>
       <tr><td>click ⚠ in header</td><td>next large output to check</td></tr>
+      <tr class="grp"><td colspan="2">Measure</td></tr>
+      <tr><td><kbd>c</kbd></td><td>ruler: drag across a node (<kbd>c</kbd>/<kbd>esc</kbd> stops)</td></tr>
+      <tr><td>drag end · <kbd>Delete</kbd></td><td>adjust a ruler · delete the one under the mouse</td></tr>
       <tr class="grp"><td colspan="2">Layers</td></tr>
-      <tr><td><kbd>m</kbd> <kbd>a</kbd> <kbd>x</kbd></td><td>model output · added by you · removed</td></tr>
+      <tr><td><kbd>m</kbd> <kbd>a</kbd> <kbd>x</kbd> · <kbd>o</kbd></td><td>model · yours · removed · fill/outline</td></tr>
       <tr class="grp"><td colspan="2">Case</td></tr>
-      <tr><td><kbd>s</kbd> / <kbd>⌘S</kbd></td><td>save</td></tr>
-      <tr><td><kbd>u</kbd> / <kbd>⌘Z</kbd></td><td>undo</td></tr>
-      <tr><td><kbd>?</kbd></td><td>this cheat sheet</td></tr>
+      <tr><td><kbd>s</kbd> · <kbd>u</kbd> · <kbd>?</kbd></td><td>save (<kbd>⌘S</kbd>) · undo (<kbd>⌘Z</kbd>) · this sheet</td></tr>
     </table>
     <table class="keys">
       <tr class="grp"><td colspan="2">Edit</td></tr>
       <tr><td>click a node</td><td>edit it (extent, paint, keep, remove)</td></tr>
-      <tr><td>click unlabeled</td><td>add a node there</td></tr>
+      <tr><td>click unlabeled</td><td>add a node there (no signal: <kbd>b</kbd> paints)</td></tr>
       <tr><td>extent slider</td><td>left = bigger, right = smaller</td></tr>
       <tr><td><kbd>⏎</kbd></td><td>Done: apply the edit</td></tr>
-      <tr><td><kbd>esc</kbd></td><td>Cancel: put the node back</td></tr>
+      <tr><td><kbd>esc</kbd></td><td>back out: painting, then Cancel the edit</td></tr>
       <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>anatomy of the node</td></tr>
       <tr><td><kbd>k</kbd></td><td>keep: a large output is real</td></tr>
-      <tr><td><kbd>b</kbd> / <kbd>e</kbd></td><td>paint / erase (again to stop)</td></tr>
+      <tr><td><kbd>b</kbd> / <kbd>e</kbd></td><td>paint / erase (again or <kbd>esc</kbd>: stop)</td></tr>
       <tr><td><kbd>r</kbd></td><td>remove mode: click = remove (<kbd>esc</kbd> leaves)</td></tr>
       <tr><td><kbd>⇧1</kbd>–<kbd>⇧4</kbd></td><td>clear an anatomy (true negative)</td></tr>
       <tr class="grp"><td colspan="2">Good to know</td></tr>
       <tr><td colspan="2">Clicking elsewhere <b>applies</b> the current edit; <kbd>esc</kbd> throws it away.</td></tr>
-      <tr><td colspan="2">Removing a fused blob removes only the part you click (split along the probability valley).</td></tr>
-      <tr><td colspan="2">Every save is a new version; nothing is overwritten.</td></tr>
+      <tr><td colspan="2">Removing a fused blob removes only the part you click.</td></tr>
       <tr><td colspan="2">"Your sign-in has expired": sign in again; your work and an interrupted save carry on.</td></tr>
     </table>
   </div>

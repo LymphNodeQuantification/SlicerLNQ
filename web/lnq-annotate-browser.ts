@@ -40,6 +40,7 @@ import { codeOf, codeToSlider, fmtP, pLo, sliderToCode } from "./annotate/quant.
 import { markupsJson, rejectedNrrd, segNrrd, sha256Hex } from "./annotate/writers.ts";
 import { type AnnotateConfig, getDoc, headAnnotation, putAnnotation, putBlob } from "./annotate/chronicle.ts";
 import { authFetch, authStats, whoAmI } from "./annotate/auth.ts";
+import { maskLoops } from "./annotate/contour.ts";
 
 const APP_VERSION = "0.2.0-prototype";
 const ORIENTS: Orientation[] = ["axial", "coronal", "sagittal"];
@@ -68,6 +69,18 @@ function iceLUT(): Uint8Array {
   return lut;
 }
 
+
+/** A ruler: a line measured on one slice (both ends on the plane it was drawn in), with an
+ *  optional name. Saved with the case (every save writes the whole list; the newest head wins). */
+interface Ruler {
+  n: number;
+  name: string;
+  p1: Vec3;
+  p2: Vec3;
+  plane: Orientation;
+  created_at: string;
+  created_by: string;
+}
 
 /** One node being edited. */
 interface Edit {
@@ -153,9 +166,11 @@ async function main() {
     complete[m.bit] = !!h.complete;
     if (h.cleared) st.muted[st.slotOf(m.bit)] = true;
     if (h.notes && !($("notes") as HTMLTextAreaElement).value) ($("notes") as HTMLTextAreaElement).value = String(h.notes);
-    const blob = (h.seg_ref as { blob_id?: string } | null)?.blob_id;
+    const segRef = h.seg_ref as { blob_id?: string; attachment?: string } | null;
+    const blob = segRef?.blob_id;
     if (blob) {
-      const saved = await fetchTypedNrrd(`couch/${encodeURIComponent(blob)}/${encodeURIComponent(`${caseId}_${m.anatomy}.seg.nrrd`)}`).catch(() => null);
+      const att = segRef?.attachment ?? `${caseId}_${m.anatomy}.seg.nrrd`;
+      const saved = await fetchTypedNrrd(`couch/${encodeURIComponent(blob)}/${encodeURIComponent(att)}`).catch(() => null);
       if (saved && saved.data.length === st.n) {
         const mask = 1 << m.bit, d = saved.data;
         for (let i = 0; i < st.n; i++) {
@@ -172,10 +187,16 @@ async function main() {
   // would bring back removals that were restored since
   const rejHead = heads.filter(Boolean).sort((a, b) => String(b!.created_at).localeCompare(String(a!.created_at)))[0];
   if (rejHead && (rejHead.rejected_ref as { blob_id?: string } | null)?.blob_id) {
-    const rb = (rejHead.rejected_ref as { blob_id: string }).blob_id;
-    const rj = await fetchTypedNrrd(`/couch/${encodeURIComponent(rb)}/${encodeURIComponent(`${caseId}_rejected.seg.nrrd`)}`).catch(() => null);
+    const rr = rejHead.rejected_ref as { blob_id: string; attachment?: string };
+    const rj = await fetchTypedNrrd(`couch/${encodeURIComponent(rr.blob_id)}/${encodeURIComponent(rr.attachment ?? `${caseId}_rejected.seg.nrrd`)}`).catch(() => null);
     if (rj && rj.data.length === st.n) for (let i = 0; i < st.n; i++) if (rj.data[i]) st.seg[i] |= REJ;
   }
+  // the rulers: the same rule (every save writes the whole list, so the newest head has it)
+  const isVec3 = (p: unknown): p is Vec3 => Array.isArray(p) && p.length === 3 && p.every((x) => Number.isFinite(x));
+  const savedRulers: Ruler[] = ((rejHead?.rulers as unknown[] | undefined) ?? [])
+    .filter((r): r is Ruler => !!r && typeof r === "object" && isVec3((r as Ruler).p1) && isVec3((r as Ruler).p2) && ORIENTS.includes((r as Ruler).plane))
+    .map((r) => ({ n: +r.n || 0, name: String(r.name ?? "").slice(0, 60), p1: [...r.p1] as Vec3, p2: [...r.p2] as Vec3, plane: r.plane,
+      created_at: String(r.created_at ?? ""), created_by: String(r.created_by ?? "") }));
   st.changedBoxes.length = 0;
   st.log("open", { case: caseId, app_version: APP_VERSION, resumed: heads.some(Boolean) });
   mark("saved-work");
@@ -263,6 +284,13 @@ async function main() {
   let linkZoom = true;
   let focus: Vec3 = [(rasLo[0] + rasHi[0]) / 2, (rasLo[1] + rasHi[1]) / 2, (rasLo[2] + rasHi[2]) / 2];
   const cssWH = (o: Orientation) => [Math.max(1, cv[o].clientWidth), Math.max(1, cv[o].clientHeight)];
+  /** The view shown alone (double-click), and whether the 3D view covers the views. */
+  let maxView: Orientation | null = null;
+  let max3d = false;
+  /** Slice views laid out (a maximized view hides the other two; they have no size meanwhile). */
+  const laidOut = () => ORIENTS.filter((o) => !maxView || o === maxView);
+  /** Slice views to render: the laid-out ones, unless the 3D view covers them all. */
+  const shown = (o: Orientation) => !max3d && (!maxView || o === maxView);
   const vsKey = (o: Orientation) => JSON.stringify(slice.getViewState()[o]);
   const lastVS: Record<string, string> = {};
   const rememberVS = () => { for (const o of ORIENTS) lastVS[o] = vsKey(o); };
@@ -270,7 +298,7 @@ async function main() {
   const isWhole = () => ORIENTS.every((o) => { const v = slice.getViewState()[o]; return Math.abs(v.zoom - 1) < 1e-3 && !v.panU && !v.panV; });
   const mmPerPx = (o: Orientation) => { const [w, h] = cssWH(o); return slice.mirrorFrame(o, w / h).fovX / w; };
   const applyLinked = (scale: number, except?: Orientation) => {
-    for (const o of ORIENTS) {
+    for (const o of laidOut()) {
       if (o === except) continue;
       const [w, h] = cssWH(o);
       slice.setMirrorFrame(o, focus, scale * w, scale * h);
@@ -289,7 +317,7 @@ async function main() {
   /** Keep the current zoom but bring a point into view in the other views. */
   const recenter = (ras: Vec3, except?: Orientation) => {
     if (isWhole()) return;
-    const scale = mmPerPx(except ?? "axial");
+    const scale = mmPerPx(except ?? laidOut()[0]);
     focus = ras;
     applyLinked(scale, except);
   };
@@ -301,7 +329,7 @@ async function main() {
     focus = c;
     const ext = [0, 1, 2].map((a) => (hi[a] - lo[a] + 1) * st.spacing[a]);
     const span = Math.max(minMm, Math.max(...ext) * (1 + pad));
-    const minSide = Math.min(...ORIENTS.map((o) => Math.min(...cssWH(o))));
+    const minSide = Math.min(...laidOut().map((o) => Math.min(...cssWH(o))));
     applyLinked(span / minSide);
     wholeSaved = null; updateZoomBtn();
   };
@@ -351,6 +379,25 @@ async function main() {
   let largeCur = -1;
   /** Residual display box not yet recomputed (only needed while the heat layer is on). */
   let residStale: { lo: number[]; hi: number[] } | null = null;
+  /** Segmentations drawn as outlines only, no fill (per-viewer setting, o). */
+  let outlineMode = false;
+  try { outlineMode = localStorage.getItem("lnqa.outline") === "1"; } catch { /* storage blocked */ }
+  /** Where the last click landed: b paints a new node from there. */
+  let lastClick: { ijk: Vec3i; ras: Vec3 } | null = null;
+  /** A shift+move jump: a cross at the point, for a moment, in every view it falls in. */
+  let jumpMark: { ras: Vec3; until: number } | null = null;
+  // rulers (c): drawn in ruler mode; an end or the line can be dragged in any mode but paint/erase
+  const rulers: Ruler[] = savedRulers;
+  let rulerSeq = rulers.reduce((m, r) => Math.max(m, r.n), 0);
+  let rulerMode = false;
+  let rulersDirty = false;
+  /** The ruler last drawn, moved or picked in the list: what Delete removes when none is hovered. */
+  let rulerSel: number | null = null;
+  let rulerDraw: { o: Orientation; p1: Vec3; p2: Vec3; x0: number; y0: number; far: number } | null = null;
+  let rulerEdit: { o: Orientation; n: number; end: 0 | 1 | 2; p1: Vec3; p2: Vec3; moved: boolean; from?: { at: Vec3; p1: Vec3; p2: Vec3 } } | null = null;
+  let rulerHover: { o: Orientation; n: number; end: 0 | 1 | 2 } | null = null;
+  /** This press belongs to a ruler (drawing one, or dragging one): it is not a click on a node. */
+  let rulerConsumed = false;
 
   // ── drawing ──────────────────────────────────────────────────────────────────
   const staleResid = (b: { lo: number[]; hi: number[] }) => {
@@ -378,12 +425,192 @@ async function main() {
     ctx.clearRect(0, 0, c.width, c.height);
     const k = sliceIndex(o), n = st.dims[NORMAL_AXIS[o]];
     $("l-" + o).textContent = `${o} ${Math.min(n, Math.max(1, k + 1))} / ${n}`;
-    if (overlaysHidden) return;
-    if (edit && brush === "none") {         // where the node being edited is, in every view
-      const p = slice.rasToView(o, off[o], edit.ras, c.width / c.height);
-      drawCross(ctx, p.u * c.width, p.v * c.height, { color: "rgba(255,255,255,0.85)", size: 14, gap: 7 });
+    if (!overlaysHidden) {
+      if (edit && brush === "none") {         // where the node being edited is, in every view
+        const p = slice.rasToView(o, off[o], edit.ras, c.width / c.height);
+        drawCross(ctx, p.u * c.width, p.v * c.height, { color: "rgba(255,255,255,0.85)", size: 14, gap: 7 });
+      }
+      drawAnts(o, ctx, c.width, c.height);
+      drawBrush(o, ctx, c.width, c.height);
     }
-    drawBrush(o, ctx, c.width, c.height);
+    drawJump(o, ctx, c.width, c.height);
+    drawRulers(o, ctx, c.width, c.height);
+  };
+
+  // ── marching ants: the extent being set (a new node's, or an existing node's new threshold) ──
+  // The node's original extent stays in its own colour (LabelTexture.adjusting); the extent the
+  // slider sets is outlined by black-and-white dashes that crawl along it, in every view.
+  type Ants = { g: unknown; k: number; a: number; a1: number; a2: number; lo1: number; lo2: number; loops: number[][] };
+  const antsCache: Partial<Record<Orientation, Ants | null>> = {};
+  let antsBox: { g: unknown; lo: Vec3i; hi: Vec3i } | null = null;
+  let antsPhase = 0, antsTimer = 0;
+  const antsOf = (o: Orientation): Ants | null => {
+    const g = st.pending;
+    if (!g || !g.count) return null;
+    const a = NORMAL_AXIS[o], k = sliceIndex(o);
+    const c = antsCache[o];
+    if (c && c.g === g && c.k === k) return c;
+    if (!antsBox || antsBox.g !== g) {
+      const b = st.bbox(g.voxels);
+      if (!b) return null;
+      antsBox = { g, lo: b.lo, hi: b.hi };
+    }
+    const { lo, hi } = antsBox;
+    const a1 = ((a + 1) % 3) as 0 | 1 | 2, a2 = ((a + 2) % 3) as 0 | 1 | 2;
+    let loops: number[][] = [];
+    if (k >= lo[a] && k <= hi[a]) {
+      const w = hi[a1] - lo[a1] + 1, h = hi[a2] - lo[a2] + 1;
+      const stride = [1, st.dims[0], st.dims[0] * st.dims[1]];
+      const base = k * stride[a] + lo[a1] * stride[a1] + lo[a2] * stride[a2];
+      const mask = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) {
+        const row = base + y * stride[a2];
+        for (let x = 0; x < w; x++) if (st.seg[row + x * stride[a1]] & PREVIEW) mask[y * w + x] = 1;
+      }
+      loops = maskLoops(mask, w, h);
+    }
+    const res: Ants = { g, k, a, a1, a2, lo1: lo[a1], lo2: lo[a2], loops };
+    antsCache[o] = res;
+    return res;
+  };
+  const drawAnts = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
+    const c = antsOf(o);
+    if (!c || !c.loops.length) return;
+    // the slice plane maps voxel-corner coordinates to the screen affinely: three points give it
+    const at = (cx: number, cy: number) => {
+      const p = [0, 0, 0];
+      p[c.a] = c.k; p[c.a1] = c.lo1 + cx - 0.5; p[c.a2] = c.lo2 + cy - 0.5;
+      const q = slice.rasToView(o, off[o], ijkToRas(p), W / H);
+      return [q.u * W, q.v * H];
+    };
+    const O = at(0, 0), X = at(1, 0), Y = at(0, 1);
+    const ex = [X[0] - O[0], X[1] - O[1]], ey = [Y[0] - O[0], Y[1] - O[1]];
+    const path = new Path2D();
+    for (const l of c.loops) {
+      for (let i = 0; i < l.length; i += 2) {
+        const x = O[0] + l[i] * ex[0] + l[i + 1] * ey[0], y = O[1] + l[i] * ex[1] + l[i + 1] * ey[1];
+        if (i) path.lineTo(x, y); else path.moveTo(x, y);
+      }
+      path.closePath();
+    }
+    const dpr = W / Math.max(1, ov[o].clientWidth);
+    ctx.save();
+    ctx.lineJoin = "miter";
+    ctx.lineWidth = 1.75 * dpr;
+    ctx.strokeStyle = "#000"; ctx.stroke(path);
+    ctx.setLineDash([5 * dpr, 5 * dpr]); ctx.lineDashOffset = -antsPhase * dpr;
+    ctx.strokeStyle = "#fff"; ctx.stroke(path);
+    ctx.restore();
+    if (!antsTimer) antsTimer = setInterval(tickAnts, 80);
+  };
+  const tickAnts = () => {
+    if (!st.pending || !edit || overlaysHidden || document.hidden) { clearInterval(antsTimer); antsTimer = 0; return; }
+    antsPhase = (antsPhase + 1) % 10;
+    for (const o of ORIENTS) if (shown(o)) drawOverlay(o);
+  };
+
+  // ── jump: shift+move (no button) over a view or the 3D view moves the slices there ──────────
+  const drawJump = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
+    if (!jumpMark || performance.now() > jumpMark.until) return;
+    const q = slice.rasToView(o, off[o], jumpMark.ras, W / H);
+    if (q.u < 0 || q.u > 1 || q.v < 0 || q.v > 1) return;
+    drawCross(ctx, q.u * W, q.v * H, { color: "#5fd3ff", size: 16, gap: 5 });
+  };
+  const offscreen = (o: Orientation, ras: Vec3) => {
+    const [w, h] = cssWH(o), q = slice.rasToView(o, off[o], ras, w / h);
+    return q.u < 0.04 || q.u > 0.96 || q.v < 0.04 || q.v > 0.96;
+  };
+  let jumpLogged = 0, jumpClear = 0;
+  /** Move the slices to a point: every view for a 3D pick, the other views for a slice view. */
+  const jumpSlices = (ras: Vec3, from: Orientation | "3d") => {
+    const views = from === "3d" ? ORIENTS : ORIENTS.filter((o) => o !== from);
+    jumpTo(ras, views);
+    // zoomed in: bring the point into view where it fell outside (the zoom stays)
+    if (!isWhole() && views.some((o) => laidOut().includes(o) && offscreen(o, ras))) recenter(ras, from === "3d" ? undefined : from);
+    jumpMark = { ras, until: performance.now() + 1500 };
+    clearTimeout(jumpClear); jumpClear = setTimeout(() => drawAll(), 1600);
+    const now = performance.now();
+    if (now - jumpLogged > 800) { jumpLogged = now; st.log("jump", { from, ijk: rasToIjk(ras) }); }
+    drawAll();
+  };
+
+  // ── rulers: drawing (PCCT-Reader's caliper style) ────────────────────────────
+  const CAL = "#ffd166", CAL_HI = "#fff1c2";
+  const HANDLE_PX = 12, LINE_PX = 6, NEW_MIN_PX = 8, NEW_MIN_MM = 2;
+  const rulerLen = (p1: Vec3, p2: Vec3) => Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]);
+  /** A ruler shows in views of the plane it was drawn in, on its own slice (half a voxel either side). */
+  const rulerVisible = (o: Orientation, r: { plane: Orientation; p1: Vec3 }) => {
+    if (r.plane !== o) return false;
+    const [w, h] = cssWH(o);
+    return Math.abs(slice.rasToView(o, off[o], r.p1, w / h).distMm) <= st.spacing[NORMAL_AXIS[o]] / 2 + 0.01;
+  };
+  const rulerLabel = (r: Ruler, p1 = r.p1, p2 = r.p2) => `${r.n}${r.name ? ` ${r.name}` : ""}  ${rulerLen(p1, p2).toFixed(1)} mm`;
+  const drawRulers = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
+    if (!rulers.length && !(rulerDraw && rulerDraw.o === o)) return;
+    const dpr = W / Math.max(1, ov[o].clientWidth);
+    const at = (p: Vec3) => { const q = slice.rasToView(o, off[o], p, W / H); return [q.u * W, q.v * H] as const; };
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.font = `600 ${12.5 * dpr}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textBaseline = "middle";
+    /** Dark halo under a bright line, ring handles, and a boxed label clear of the line. */
+    const one = (p1: Vec3, p2: Vec3, label: string, opts: { dashed?: boolean; hot?: boolean; hoverEnd?: 0 | 1 | 2; sel?: boolean }) => {
+      const [ax, ay] = at(p1), [bx, by] = at(p2);
+      const col = opts.hot ? CAL_HI : CAL;
+      ctx.setLineDash(opts.dashed ? [6 * dpr, 4 * dpr] : []);
+      ctx.strokeStyle = "rgba(0,0,0,0.85)"; ctx.lineWidth = 5 * dpr;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 2.2 * dpr;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      ctx.setLineDash([]);
+      for (const [end, x, y] of [[1, ax, ay], [2, bx, by]] as const) {
+        const big = opts.hoverEnd === end;
+        ctx.beginPath(); ctx.arc(x, y, (big ? 7 : 5) * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = big ? col : "rgba(0,0,0,0.55)"; ctx.fill();
+        ctx.lineWidth = 3.5 * dpr; ctx.strokeStyle = "rgba(0,0,0,0.85)"; ctx.stroke();
+        ctx.lineWidth = 1.8 * dpr; ctx.strokeStyle = col; ctx.stroke();
+      }
+      // label beside the end further right, nudged off the line and kept inside the view
+      const [ex, ey] = bx >= ax ? [bx, by] : [ax, ay];
+      const tw = ctx.measureText(label).width, pad = 5 * dpr, bh = 19 * dpr;
+      let lx = ex + 10 * dpr, ly = ey - 16 * dpr;
+      if (lx + tw + 2 * pad > W) lx = ex - 10 * dpr - tw - 2 * pad;
+      ly = Math.max(bh / 2 + 2, Math.min(H - bh / 2 - 2, ly));
+      ctx.fillStyle = "rgba(0,0,0,0.78)";
+      ctx.beginPath(); ctx.roundRect(lx, ly - bh / 2, tw + 2 * pad, bh, 4 * dpr); ctx.fill();
+      ctx.lineWidth = (opts.sel ? 2 : 1) * dpr; ctx.strokeStyle = col; ctx.stroke();
+      ctx.fillStyle = col; ctx.fillText(label, lx + pad, ly + 0.5 * dpr);
+    };
+    for (const r of rulers) {
+      if (!rulerVisible(o, r)) continue;
+      const e = rulerEdit?.n === r.n ? rulerEdit : null;
+      const p1 = e?.p1 ?? r.p1, p2 = e?.p2 ?? r.p2;
+      const hov = rulerHover?.o === o && rulerHover.n === r.n ? rulerHover : null;
+      one(p1, p2, rulerLabel(r, p1, p2), { hot: !!e || !!hov || rulerSel === r.n, hoverEnd: e ? e.end : hov ? hov.end : 0, sel: rulerSel === r.n });
+    }
+    if (rulerDraw && rulerDraw.o === o) one(rulerDraw.p1, rulerDraw.p2, `${rulerLen(rulerDraw.p1, rulerDraw.p2).toFixed(1)} mm`, { dashed: true, hot: true });
+    ctx.restore();
+  };
+  /** The ruler part under (u, v): the nearest end within HANDLE_PX, else a line within LINE_PX
+   *  (end 0, moves the whole ruler). Ends win, so a short ruler can still be resized. */
+  const rulerHit = (o: Orientation, u: number, v: number): { n: number; end: 0 | 1 | 2 } | null => {
+    const [w, h] = cssWH(o);
+    let best: { n: number; end: 0 | 1 | 2 } | null = null, bestD = HANDLE_PX;
+    let line: { n: number; end: 0 } | null = null, lineD = LINE_PX;
+    const px = u * w, py = v * h;
+    for (const r of rulers) {
+      if (!rulerVisible(o, r)) continue;
+      const a = slice.rasToView(o, off[o], r.p1, w / h), b = slice.rasToView(o, off[o], r.p2, w / h);
+      for (const [end, q] of [[1, a], [2, b]] as const) {
+        const d = Math.hypot(q.u * w - px, q.v * h - py);
+        if (d <= bestD) { bestD = d; best = { n: r.n, end }; }
+      }
+      const ax = a.u * w, ay = a.v * h, bx = b.u * w, by = b.v * h, L2 = (bx - ax) ** 2 + (by - ay) ** 2;
+      const s = L2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / L2)) : 0;
+      const d = Math.hypot(ax + s * (bx - ax) - px, ay + s * (by - ay) - py);
+      if (d <= lineD) { lineD = d; line = { n: r.n, end: 0 }; }
+    }
+    return best ?? line;
   };
   const drawSlice = (o: Orientation) => {
     fit(cv[o]);
@@ -394,7 +621,7 @@ async function main() {
   let rafPending = 0;
   const drawAll = () => {
     if (rafPending) return;
-    rafPending = requestAnimationFrame(() => { rafPending = 0; syncGpu(); for (const o of ORIENTS) drawSlice(o); draw3d(); });
+    rafPending = requestAnimationFrame(() => { rafPending = 0; syncGpu(); for (const o of ORIENTS) if (shown(o)) drawSlice(o); draw3d(); });
   };
 
   // ── 3D node preview ──────────────────────────────────────────────────────────
@@ -408,6 +635,28 @@ async function main() {
   let crop: { lo: Vec3i; dims: Vec3i; stride: number } | null = null;
   const cam = framedCamera([0, 0, 0], 20);
   attachCameraControls(c3, cam, { onChange: () => draw3d() });
+  // shift+move (no button): the slices jump to the point under the pointer on the 3D surface
+  // (Slicer's volume pick: where the ray's opacity reaches 50 %). One pick at a time, always the
+  // latest pointer position.
+  let picking = false, pickNext: [number, number] | null = null;
+  const pick3d = async (u: number, v: number) => {
+    if (picking) { pickNext = [u, v]; return; }
+    picking = true;
+    try {
+      const p = await scene.pick(u, v);
+      if (p && edit) jumpSlices(p, "3d");
+    } catch (err) { console.warn("3D pick failed", err); }
+    finally {
+      picking = false;
+      if (pickNext) { const [a, b] = pickNext; pickNext = null; void pick3d(a, b); }
+    }
+  };
+  c3.addEventListener("pointermove", (e) => {
+    if (!e.shiftKey || e.buttons !== 0 || !edit || !field) return;
+    const r = c3.getBoundingClientRect();
+    void pick3d((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  });
+  c3.addEventListener("dblclick", (e) => { e.preventDefault(); setMax3d(!max3d); });
   const lut3d = (rgb: number[]) => {
     const l = new Uint8Array(256 * 4);
     for (let i = 0; i < 256; i++) {
@@ -503,10 +752,19 @@ async function main() {
     $("b-paint").classList.toggle("on", brush === "paint");
     $("b-erase").classList.toggle("on", brush === "erase");
     document.body.classList.toggle("removing", removeMode);
+    document.body.classList.toggle("ruler", rulerMode);
     banner.classList.toggle("remove", removeMode && !edit);
+    banner.classList.toggle("ruler", rulerMode && !edit);
     $("b-remove-mode").classList.toggle("on", removeMode);
+    for (const id of ["b-ruler", "b-ruler2"]) $(id).classList.toggle("on", rulerMode);
     if (!edit) {
-      if (removeMode) {
+      if (max3d) setMax3d(false);                    // the 3D view shows the node being edited only
+      banner.style.borderColor = "";
+      if (rulerMode) {
+        banner.style.display = "block";
+        banner.innerHTML = `<b>RULER</b> · drag across a node in any view to measure it · drag an end to adjust it ·
+          <kbd>c</kbd> / <kbd>esc</kbd> stop measuring`;
+      } else if (removeMode) {
         banner.style.display = "block";
         banner.innerHTML = `<b>REMOVE MODE</b> · click a node to remove it as a false positive (a fused node is split along the
           probability valley) · <kbd>u</kbd> undo · <kbd>r</kbd> / <kbd>esc</kbd> leave remove mode`;
@@ -543,7 +801,8 @@ async function main() {
       : e.locked ? "Extent locked after painting/erasing (Cancel reverts this node)."
       : capped ? `<span class="warn">⚠ stopped at ${(vox / 1e6).toFixed(1)} M voxels — it is leaking; raise the threshold</span>`
       : big && e.kind !== "existing" ? `<span class="warn">⚠ ${ml.toFixed(0)} mL — probably leaking into neighbouring tissue; raise the threshold</span>`
-      : `model peak here p ${fmtP(pLo(e.peak))} · drag until the outline matches the node`) + sizeNote;
+      : `model peak here p ${fmtP(pLo(e.peak))} · drag until the dashed outline matches the node` +
+        (e.kind === "existing" ? " (the colour shows the node as it was)" : "")) + sizeNote;
     ($("b-remove") as HTMLButtonElement).style.display = e.kind === "existing" ? "" : "none";
     const kb = $("b-keep") as HTMLButtonElement;
     kb.style.display = e.kind === "existing" ? "" : "none";
@@ -551,8 +810,13 @@ async function main() {
     kb.innerHTML = kept ? "Kept ✓ <kbd>k</kbd>" : "Keep: true positive <kbd>k</kbd>";
     banner.style.display = "block";
     banner.style.borderColor = hex(brighter(col));
-    banner.innerHTML = `<b>${what}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${(vox * st.voxelMl).toFixed(2)} mL` : ""} ·
-      ${e.m >= 0 && !e.locked ? "drag the <b>extent</b> slider · " : ""}<kbd>b</kbd> paint · <kbd>e</kbd> erase ·
+    const adjustingNow = e.kind === "existing" && labels.adjusting;
+    banner.innerHTML = brush !== "none"
+      // a brush is on: say so loudly, and how to get out of it
+      ? `<b>${brush === "paint" ? "PAINTING" : "ERASING"}</b> ${sw} ${anatName(e.bit)} · click or drag in a view to ${brush} ·
+         <kbd>${brush === "paint" ? "b" : "e"}</kbd> or <kbd>esc</kbd> stop ${brush === "paint" ? "painting" : "erasing"} · <kbd>⏎</kbd> done`
+      : `<b>${what}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${(vox * st.voxelMl).toFixed(2)} mL` : ""} ·
+      ${adjustingNow ? "<span class=\"ants\">dashes</span> = new extent, colour = as it was · " : e.m >= 0 && !e.locked ? "drag the <b>extent</b> slider · " : ""}<kbd>b</kbd> paint · <kbd>e</kbd> erase ·
       <kbd>⏎</kbd> done · <kbd>esc</kbd> cancel${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
   };
 
@@ -581,6 +845,7 @@ async function main() {
   };
   const begin = (e: Edit) => {
     removeMode = false;
+    rulerMode = false;
     edit = e;
     labels.previewColor = anatColor(e.bit); labels.writePalette();
     focus3d(e.seed, anatColor(e.bit));
@@ -602,9 +867,10 @@ async function main() {
     } else {
       const s = st.snap(ijk, 3, false, true);
       if (!s) {
-        begin({ kind: "paint", bit: activeBit, m: -1, seed: ijk, ras, peak: 0, code: 0, locked: true, source: "click", undoDepth: depth, changed: false });
-        brush = "paint";
-        toast("No model probability here — paint the node and pick its anatomy.");
+        // nothing to grow from. The other views have jumped here; painting is a deliberate step
+        // (b), never automatic: a click on background tissue must not leave every later click painting.
+        st.log("no-signal", { ijk });
+        toast("No model probability here — press b to paint a new node here.");
       } else {
         begin({ kind: "new", bit: models[s.m].bit, m: s.m, seed: s.seed, ras, peak: s.code, code: Math.min(candCode, s.code),
           locked: false, source: "click", undoDepth: depth, changed: false });
@@ -630,6 +896,7 @@ async function main() {
   };
   const finishEdit = () => {
     if (!edit) return;
+    endPaint();                                      // a stroke still open belongs to this edit
     const e = edit;
     if (st.pending) {
       const rec = e.kind === "existing" ? st.commitAdjust() : st.commitPending();
@@ -647,12 +914,13 @@ async function main() {
   };
   const cancelEdit = () => {
     if (!edit) return;
+    endPaint();                                      // close an open stroke so it is reverted too
     const e = edit;
     st.showPreview(null);
     setAdjusting(false);
     st.clearSelection();
     let reverted = 0;
-    while (st.undoDepth() > e.undoDepth) { st.undoLast(); reverted++; }
+    while (st.undoDepth() > e.undoDepth && st.undoLast()) reverted++;
     if (reverted) residAll();
     st.log("edit-cancel", { kind: e.kind, reverted });
     edit = null; brush = "none";
@@ -670,14 +938,22 @@ async function main() {
     renderEdit();
   };
   const setBrush = (b: typeof brush) => {
+    endPaint();
     if (b !== "none" && !edit) {
-      // painting from scratch, centred on the axial view, in the default anatomy
-      const [w, h] = cssWH("axial");
-      const ras = slice.viewToRas("axial", off.axial, 0.5, 0.5, w / h);
-      begin({ kind: "paint", bit: activeBit, m: -1, seed: rasToIjk(ras), ras, peak: 0, code: 0, locked: true,
+      // painting a new node from scratch, in the default anatomy, where the last click was (else the
+      // middle of the axial view); the first dab moves the node's centre to where it is painted
+      let at = lastClick;
+      if (!at) {
+        const [w, h] = cssWH("axial");
+        const ras = slice.viewToRas("axial", off.axial, 0.5, 0.5, w / h);
+        at = { ijk: rasToIjk(ras), ras };
+      }
+      begin({ kind: "paint", bit: activeBit, m: -1, seed: at.ijk, ras: at.ras, peak: 0, code: 0, locked: true,
         source: "click", undoDepth: st.undoDepth(), changed: false });
     }
+    if (b !== "none") rulerMode = false;
     brush = b;
+    st.log("brush", { brush: b });
     renderEdit(); drawAll();
   };
   const setAnatomy = (bit: number) => {
@@ -731,6 +1007,7 @@ async function main() {
     markUnsaved(); refreshAfterEdit(); renderAnat(); drawAll();
   };
   const undo = () => {
+    endPaint();
     if (edit && st.undoDepth() <= edit.undoDepth) { cancelEdit(); return; }
     const lab = st.undoLast();
     if (!lab) { toast("nothing to undo"); return; }
@@ -751,6 +1028,7 @@ async function main() {
   const handleClick = (o: Orientation | null, ijk: Vec3i, ras: Vec3, alt: boolean) => {
     if (!st.inside(...ijk)) return;
     const i = st.index(...ijk);
+    lastClick = { ijk, ras };
     st.log("click", { view: o, ijk, alt, editing: !!edit });
     if (removeMode) {
       if (st.seg[i] & ANAT_MASK) removeAt(ijk); else toast("Nothing segmented here — remove mode only removes nodes (r to leave).");
@@ -982,10 +1260,22 @@ async function main() {
   };
 
   // ── space: all overlays off/on (see the CT itself while judging a node's extent) ──
+  /** Fill + outline, or outline only (o); none while the overlays are hidden. */
+  const applyOverlayStyle = () => {
+    slice.setOverlayOpacity(overlaysHidden || outlineMode ? 0 : fillOpacity);
+    slice.setOutlineOpacity(overlaysHidden ? 0 : 1);
+    $("st-fill").classList.toggle("on", !outlineMode);
+    $("st-outline").classList.toggle("on", outlineMode);
+  };
+  const setOutlineMode = (on: boolean) => {
+    outlineMode = on;
+    try { localStorage.setItem("lnqa.outline", on ? "1" : "0"); } catch { /* storage blocked */ }
+    st.log("style", { outline: on });
+    applyOverlayStyle(); drawAll();
+  };
   const toggleOverlays = () => {
     overlaysHidden = !overlaysHidden;
-    slice.setOverlayOpacity(overlaysHidden ? 0 : fillOpacity);
-    slice.setOutlineOpacity(overlaysHidden ? 0 : 1);
+    applyOverlayStyle();
     applyHeat();
     document.body.classList.toggle("overlays-hidden", overlaysHidden);
     st.log("overlays", { hidden: overlaysHidden });
@@ -1032,10 +1322,17 @@ async function main() {
   };
   let painting: Orientation | null = null;
   let lastDab: Vec3i | null = null;
+  /** Undo position before the open stroke, and the last stroke that was a plain click (the first
+   *  click of a double-click in paint mode: the double-click takes its dab back). */
+  let strokeDepth0 = 0;
+  let clickStroke: { t: number; before: number; after: number } | null = null;
+  /** The 3D view should move to a painted-from-scratch node's first dab (done when the stroke ends). */
+  let recentre3d = false;
   /** Mouse position over a view while a brush is active: the overlay draws the exact footprint. */
   let brushHover: { o: Orientation; ijk: Vec3i } | null = null;
   const brushMm = () => +($("brush") as HTMLInputElement).value;
   const ijkAt = (o: Orientation, u: number, v: number) => { const [w, h] = cssWH(o); return rasToIjk(slice.viewToRas(o, off[o], u, v, w / h)); };
+  const rasAt = (o: Orientation, u: number, v: number) => { const [w, h] = cssWH(o); return slice.viewToRas(o, off[o], u, v, w / h); };
   const paintAt = (o: Orientation, u: number, v: number) => {
     if (!edit) return;
     const ijk = ijkAt(o, u, v);
@@ -1051,9 +1348,25 @@ async function main() {
       for (let k = 1; k < n; k++) steps.push([0, 1, 2].map((a) => Math.round(lastDab![a] + (ijk[a] - lastDab![a]) * k / n)) as Vec3i);
     }
     steps.push(ijk);
+    const first = edit.kind === "paint" && !edit.changed;
     for (const p of steps) if (st.paintDisc(p, r, axis, edit.bit, brush === "erase")) edit.changed = true;
+    // a node painted from scratch is centred where it is painted (its cross; its 3D view is rebuilt
+    // there when the stroke ends, never mid-stroke)
+    if (first && edit.changed) { edit.seed = ijk; edit.ras = ijkToRas(ijk); recentre3d = true; }
     lastDab = ijk;
     fill3d(); drawAll();
+  };
+  /** End the open paint/erase stroke (one undo step), wherever it is: the button came up, Esc,
+   *  Done / Cancel, or a pointer-up the page never saw. */
+  const endPaint = () => {
+    if (!painting) return;
+    const view = painting;
+    st.endStroke();
+    if (recentre3d && edit) { recentre3d = false; focus3d(edit.seed, anatColor(edit.bit)); }
+    st.log(brush === "none" ? "stroke" : brush, { view, bit: edit?.bit, radius_mm: brushMm() });
+    painting = null; lastDab = null;
+    document.body.classList.remove("painting");
+    markUnsaved(); refreshLarge(); renderEdit(); renderAnat(); drawAll();
   };
   /** The in-plane voxels a brush dab at `c` changes: exactly CaseState.paintDisc's rule. */
   const discOffsets = (axis: 0 | 1 | 2, r: number) => {
@@ -1092,6 +1405,148 @@ async function main() {
     activeView = o;
     for (const x of ORIENTS) $("cell-" + x).classList.toggle("active", x === o);
   };
+
+  // ── maximize: double-click a view (the 3D view too) to fill the view area; again to restore ──
+  const setMax = (o: Orientation | null) => {
+    const was = maxView;
+    if (max3d) setMax3d(false);
+    maxView = o;
+    $("views").classList.toggle("maxed", !!o);
+    for (const x of ORIENTS) $("cell-" + x).classList.toggle("max", x === o);
+    if (o) setActive(o);
+    // views that were hidden kept their old frame: put them back on the shared centre and scale
+    if (!o && was && linkZoom && !isWhole()) syncFrom(was);
+    st.log("maximize", { view: o ?? was, on: !!o });
+    updateZoomBtn(); drawAll();
+  };
+  const setMax3d = (on: boolean) => {
+    if (on && (!edit || !field)) return;
+    if (max3d === on) return;
+    max3d = on;
+    document.body.classList.toggle("max-3d", on);
+    st.log("maximize", { view: "3d", on });
+    drawAll();
+  };
+
+  // ── rulers: the list, and the edits ──────────────────────────────────────────
+  const ABBR: Record<Orientation, string> = { axial: "ax", coronal: "cor", sagittal: "sag" };
+  const rulersChanged = () => { rulersDirty = true; markUnsaved(); renderRulers(); drawAll(); };
+  const r2 = (p: Vec3) => p.map((x) => +x.toFixed(2)) as Vec3;
+  const renderRulers = () => {
+    $("ruler-count").textContent = rulers.length ? `${rulers.length}` : "none";
+    const body = $("ruler-body");
+    body.innerHTML = "";
+    if (!rulers.length) {
+      body.innerHTML = `<tr><td class="muted" style="border:0">Press <kbd>c</kbd> (or Ruler) and drag across a node in any view.</td></tr>`;
+      return;
+    }
+    for (const r of rulers) {
+      const tr = document.createElement("tr");
+      tr.classList.toggle("cur", r.n === rulerSel);
+      const mid = [0, 1, 2].map((a) => (r.p1[a] + r.p2[a]) / 2) as Vec3;
+      const k = rasToIjk(mid)[NORMAL_AXIS[r.plane]] + 1;
+      tr.title = "click: go to this ruler";
+      tr.innerHTML = `<td class="muted">${r.n}</td><td class="rname"></td><td style="text-align:right">${rulerLen(r.p1, r.p2).toFixed(1)} mm</td>
+        <td class="muted">${ABBR[r.plane]} ${k}</td>
+        <td style="text-align:right"><button data-ren title="name this ruler">rename</button> <button data-del title="delete this ruler">×</button></td>`;
+      const nameCell = tr.querySelector(".rname") as HTMLElement;
+      if (r.name) nameCell.textContent = r.name;                 // the annotator's text: never as HTML
+      else { nameCell.textContent = "unnamed"; nameCell.classList.add("muted"); }
+      tr.onclick = (ev) => { if (!(ev.target as HTMLElement).closest("button,input")) gotoRuler(r.n); };
+      (tr.querySelector("button[data-ren]") as HTMLButtonElement).onclick = () => startRename(r.n, nameCell);
+      (tr.querySelector("button[data-del]") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); deleteRuler(r.n); };
+      body.appendChild(tr);
+    }
+  };
+  const startRename = (n: number, cell: HTMLElement) => {
+    const r = rulers.find((x) => x.n === n);
+    if (!r) return;
+    const inp = document.createElement("input");
+    inp.type = "text"; inp.value = r.name; inp.maxLength = 60; inp.placeholder = "name (optional)"; inp.className = "rname-in";
+    cell.textContent = ""; cell.classList.remove("muted"); cell.appendChild(inp);
+    inp.focus(); inp.select();
+    let done = false;
+    const finish = (keep: boolean) => {
+      if (done) return;
+      done = true;
+      const v = inp.value.trim().slice(0, 60);
+      if (keep && v !== r.name) { r.name = v; st.log("ruler-rename", { n, name: v }); rulersChanged(); }
+      else { renderRulers(); drawAll(); }
+    };
+    // its own keys: Enter keeps, Esc reverts, and nothing reaches the app's shortcuts meanwhile
+    inp.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+      else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+    });
+    inp.addEventListener("blur", () => finish(true));
+  };
+  const deleteRuler = (n: number) => {
+    const k = rulers.findIndex((x) => x.n === n);
+    if (k < 0) return false;
+    rulers.splice(k, 1);
+    if (rulerSel === n) rulerSel = null;
+    if (rulerHover?.n === n) rulerHover = null;
+    st.log("ruler-delete", { n });
+    toast(`ruler ${n} deleted`);
+    rulersChanged();
+    return true;
+  };
+  /** Go to a ruler: its own view on its slice, the other two through its middle. */
+  const gotoRuler = (n: number) => {
+    const r = rulers.find((x) => x.n === n);
+    if (!r) return;
+    rulerSel = n;
+    const mid = [0, 1, 2].map((a) => (r.p1[a] + r.p2[a]) / 2) as Vec3;
+    jumpTo(r.p1, [r.plane]);
+    jumpTo(mid, ORIENTS.filter((o) => o !== r.plane));
+    if (maxView && maxView !== r.plane) setMax(r.plane);
+    if (!isWhole() && offscreen(r.plane, mid)) recenter(mid);
+    st.log("ruler-goto", { n });
+    renderRulers(); drawAll();
+  };
+  const setRulerMode = (on: boolean) => {
+    if (on) { finishEdit(); removeMode = false; }
+    rulerMode = on;
+    st.log("ruler-mode", { on });
+    renderEdit(); drawAll();
+  };
+
+  // ── Esc: step out of the innermost mode ───────────────────────────────────────
+  //   a stroke in progress -> ends it (kept); paint/erase -> stops the brush (the node stays in
+  //   edit; a node painted from scratch with nothing painted yet is dropped); ruler mode -> off;
+  //   a node edit -> Cancel (reverts it); remove mode -> off; a maximized view -> restored.
+  const escape = () => {
+    if (painting) { endPaint(); return; }
+    if (rulerDraw || rulerEdit) { rulerDraw = null; rulerEdit = null; drawAll(); return; }
+    if (edit && brush !== "none") {
+      if (edit.kind === "paint" && st.undoDepth() <= edit.undoDepth) cancelEdit();
+      else setBrush("none");
+      return;
+    }
+    if (rulerMode) { setRulerMode(false); return; }
+    if (edit) { cancelEdit(); return; }
+    if (removeMode) { setRemoveMode(false); return; }
+    if (max3d) { setMax3d(false); return; }
+    if (maxView) setMax(null);
+  };
+
+  // a click waits until it cannot be the first half of a double-click (slice-control's window is
+  // 350 ms between the two presses), so a double-click maximizes and does nothing else
+  let clickTimer = 0;
+  let swallowUp = false;
+  const onDoubleClick = (o: Orientation) => {
+    clearTimeout(clickTimer); clickTimer = 0;
+    swallowUp = true;
+    // paint/erase: the first click already dabbed; take it back
+    const cs = clickStroke;
+    clickStroke = null;
+    if (cs && performance.now() - cs.t < 700 && cs.after > cs.before && st.undoDepth() === cs.after) {
+      st.undoLast(); residAll(); refreshLarge(); renderAnat();
+    }
+    setMax(maxView === o ? null : o);
+  };
+
   for (const o of ORIENTS) {
     attachSliceControls(ov[o], {
       orient: o,
@@ -1106,22 +1561,94 @@ async function main() {
         updateZoomBtn(); drawAll();
       },
       hooks: {
+        onDoubleClick: () => { onDoubleClick(o); return true; },
         onLeftGrab: (u, v) => {
-          if (brush === "none" || !edit) return false;
-          lockForBrush();
-          st.beginStroke(brush === "erase" ? "erase stroke" : "paint stroke");
-          painting = o; lastDab = null;
-          document.body.classList.add("painting");
-          paintAt(o, u, v); return true;
+          if (brush !== "none" && edit) {
+            lockForBrush();
+            strokeDepth0 = st.undoDepth();
+            st.beginStroke(brush === "erase" ? "erase stroke" : "paint stroke");
+            painting = o; lastDab = null;
+            document.body.classList.add("painting");
+            paintAt(o, u, v); return true;
+          }
+          // a ruler's end (resize) or line (move), in any mode but paint/erase
+          const hit = rulerHit(o, u, v);
+          if (hit) {
+            const r = rulers.find((x) => x.n === hit.n)!;
+            const at = rasAt(o, u, v);
+            rulerEdit = { o, ...hit, p1: [...r.p1] as Vec3, p2: [...r.p2] as Vec3, moved: false,
+              from: hit.end === 0 ? { at, p1: [...r.p1] as Vec3, p2: [...r.p2] as Vec3 } : undefined };
+            rulerSel = hit.n;
+            rulerConsumed = true;
+            renderRulers(); drawOverlay(o);
+            return true;
+          }
+          if (rulerMode) {
+            const p = rasAt(o, u, v), [w, h] = cssWH(o);
+            rulerDraw = { o, p1: p, p2: p, x0: u * w, y0: v * h, far: 0 };
+            rulerConsumed = true;
+            return true;
+          }
+          return false;
         },
-        onLeftDrag: (u, v) => { if (painting) paintAt(painting, u, v); },
-        onLeftDrop: () => {
-          if (!painting) return;
-          st.endStroke();
-          st.log(brush, { view: painting, bit: edit?.bit, radius_mm: brushMm() });
-          painting = null; lastDab = null;
-          document.body.classList.remove("painting");
-          markUnsaved(); refreshLarge(); renderEdit(); renderAnat(); drawAll();
+        onLeftDrag: (u, v) => {
+          if (painting) { paintAt(painting, u, v); return; }
+          const e = rulerEdit, d = rulerDraw;
+          if (!e && !d) return;
+          const p = rasAt(o, u, v);
+          if (e?.end === 0 && e.from) {
+            const dd = [0, 1, 2].map((i) => p[i] - e.from!.at[i]);
+            e.p1 = e.from.p1.map((x, i) => x + dd[i]) as Vec3;
+            e.p2 = e.from.p2.map((x, i) => x + dd[i]) as Vec3;
+            e.moved = true;
+          } else if (e) {
+            e[e.end === 1 ? "p1" : "p2"] = p;
+            e.moved = true;
+          } else if (d) {
+            const [w, h] = cssWH(o);
+            d.p2 = p;
+            d.far = Math.max(d.far, Math.hypot(u * w - d.x0, v * h - d.y0));
+          }
+          drawOverlay(o);
+        },
+        onLeftDrop: (movedPx) => {
+          if (painting) {
+            endPaint();
+            clickStroke = movedPx < 4 ? { t: performance.now(), before: strokeDepth0, after: st.undoDepth() } : null;
+            return;
+          }
+          const e = rulerEdit;
+          if (e) {
+            rulerEdit = null;
+            const r = rulers.find((x) => x.n === e.n);
+            if (r && e.moved) {
+              r.p1 = r2(e.p1); r.p2 = r2(e.p2);
+              st.log("ruler-edit", { n: r.n, p1: r.p1, p2: r.p2, mm: +rulerLen(r.p1, r.p2).toFixed(1), moved: e.end === 0 });
+              rulersChanged();
+            } else drawAll();
+            return;
+          }
+          const d = rulerDraw;
+          rulerDraw = null;
+          if (!d) return;
+          const len = rulerLen(d.p1, d.p2);
+          if (d.far >= NEW_MIN_PX && len >= NEW_MIN_MM) {
+            const r: Ruler = { n: ++rulerSeq, name: "", p1: r2(d.p1), p2: r2(d.p2), plane: d.o, created_at: new Date().toISOString(), created_by: cfg.user };
+            rulers.push(r);
+            rulerSel = r.n;
+            st.log("ruler", { n: r.n, plane: r.plane, p1: r.p1, p2: r.p2, mm: +len.toFixed(1) });
+            rulersChanged();
+          } else { toast("drag across the node to measure it"); drawAll(); }
+        },
+        onHover: (u, v) => {
+          const hit = brush === "none" ? rulerHit(o, u, v) : null;
+          const prev = rulerHover;
+          rulerHover = hit ? { o, ...hit } : null;
+          if (prev?.n !== rulerHover?.n || prev?.end !== rulerHover?.end || prev?.o !== rulerHover?.o) {
+            drawOverlay(o);
+            if (prev && prev.o !== o) drawOverlay(prev.o);
+          }
+          ov[o].style.cursor = hit ? (hit.end === 0 ? "move" : "grab") : "";
         },
       },
     });
@@ -1130,28 +1657,37 @@ async function main() {
       const r = ov[o].getBoundingClientRect();
       const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
       updateProbe(o, u, v);
+      // the button came up somewhere the page never heard about: the stroke is over
+      if (painting && !(e.buttons & 1)) endPaint();
+      // shift+move (no button): the other views jump to the point under the pointer
+      if (e.shiftKey && e.buttons === 0) jumpSlices(rasAt(o, u, v), o);
       if (brush === "none" || painting) return;
       brushHover = { o, ijk: ijkAt(o, u, v) };
       drawOverlay(o);
     });
     ov[o].addEventListener("pointerleave", () => {
       $("p-" + o).style.display = "none";
+      if (rulerHover?.o === o) { rulerHover = null; drawOverlay(o); }
       if (!painting && brushHover?.o === o) { brushHover = null; drawOverlay(o); }
     });
+    // every press starts as nobody's (capture: before slice-control's handler marks a ruler's)
+    ov[o].addEventListener("pointerdown", () => { rulerConsumed = false; }, { capture: true });
     let down: { x: number; y: number; t: number; alt: boolean } | null = null;
     ov[o].addEventListener("pointerdown", (e) => {
       if (e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey) down = { x: e.clientX, y: e.clientY, t: performance.now(), alt: e.altKey };
     });
     ov[o].addEventListener("pointerup", (e) => {
+      if (swallowUp) { swallowUp = false; down = null; return; }       // the second half of a double-click
       if (!down || e.button !== 0) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-      const quick = performance.now() - down.t < 600;
+      const t0 = down.t, quick = performance.now() - t0 < 600;
       const alt = down.alt;
       down = null;
-      if (moved > 4 || !quick || brush !== "none") return;
+      if (moved > 4 || !quick || brush !== "none" || rulerConsumed || rulerMode) return;
       const r = ov[o].getBoundingClientRect();
       const ras = slice.viewToRas(o, off[o], (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, r.width / r.height);
-      handleClick(o, rasToIjk(ras), ras, alt);
+      clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => { clickTimer = 0; handleClick(o, rasToIjk(ras), ras, alt); }, Math.max(0, 360 - (performance.now() - t0)));
     });
   }
   globalThis.addEventListener("resize", () => drawAll());
@@ -1167,7 +1703,17 @@ async function main() {
   globalThis.addEventListener("keydown", (e) => {
     const el = document.activeElement as HTMLInputElement | null;
     const tag = (el?.tagName ?? "").toLowerCase();
-    if (tag === "textarea" || (tag === "input" && el!.type !== "range" && el!.type !== "checkbox")) return;
+    const typing = tag === "textarea" || (tag === "input" && el!.type !== "range" && el!.type !== "checkbox");
+    // Esc always gets out: from a text box (the notes, the candidate sizes) it first leaves the
+    // box; otherwise it steps out of the innermost mode (escape())
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (typing) { el!.blur(); return; }
+      if (el && el !== document.body) el.blur();
+      escape();
+      return;
+    }
+    if (typing) return;
     if (tag === "button" && e.key === " ") { e.preventDefault(); }
     const k = e.key;
     if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
@@ -1195,8 +1741,15 @@ async function main() {
     }
     switch (k) {
       case "Enter": finishEdit(); break;
-      case "Escape": if (edit) cancelEdit(); else if (removeMode) setRemoveMode(false); break;
       case "r": setRemoveMode(!removeMode); break;
+      case "c": setRulerMode(!rulerMode); break;
+      case "o": setOutlineMode(!outlineMode); break;
+      case "Delete": case "Backspace": {
+        // the ruler under the pointer, else the one last drawn / moved / picked
+        const n = rulerHover?.n ?? rulerSel;
+        if (n == null || !deleteRuler(n)) return;
+        break;
+      }
       case "k": keepNode(); break;
       case "b": setBrush(brush === "paint" ? "none" : "paint"); break;
       case "e": setBrush(brush === "erase" ? "none" : "erase"); break;
@@ -1230,12 +1783,15 @@ async function main() {
     if (st.bitAt(i) >= 0) removeAt(at); else drawAll();
   };
   const setRemoveMode = (on: boolean) => {
-    if (on) finishEdit();
+    if (on) { finishEdit(); rulerMode = false; }
     removeMode = on;
     st.log("remove-mode", { on });
     renderEdit(); drawAll();
   };
   ($("b-remove-mode") as HTMLButtonElement).onclick = () => setRemoveMode(!removeMode);
+  for (const id of ["b-ruler", "b-ruler2"]) ($(id) as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setRulerMode(!rulerMode); };
+  ($("st-fill") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setOutlineMode(false); };
+  ($("st-outline") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setOutlineMode(true); };
   ($("brush") as HTMLInputElement).oninput = () => {
     $("brush-v").textContent = `${($("brush") as HTMLInputElement).value} mm`;
     if (brushHover) drawOverlay(brushHover.o);
@@ -1255,6 +1811,10 @@ async function main() {
     finishEdit();
     saving = true;
     const bits = [...st.dirty].sort();
+    // only the rulers changed: they still need a save, so the current anatomy carries them
+    if (rulersDirty && !bits.length) bits.push(activeBit);
+    const rulersOut = rulers.map((r) => ({ n: r.n, name: r.name, p1: r.p1, p2: r.p2, length_mm: +rulerLen(r.p1, r.p2).toFixed(2),
+      plane: r.plane, slice_ijk: rasToIjk(r.p1)[NORMAL_AXIS[r.plane]], created_at: r.created_at, created_by: r.created_by }));
     try {
       st.log("save", { bits, next });
       const large = st.largeComponents(fpMl);
@@ -1282,11 +1842,13 @@ async function main() {
           status: complete[bit] ? "approved" : "in_progress",
           producer: { kind: "manual", label: `lnq-annotate-web ${APP_VERSION}`, model_generation_id: null },
           notes: ($("notes") as HTMLTextAreaElement).value,
-          seg_ref: { blob_id: segBlob }, markups_ref: { blob_id: mkBlob }, events_ref: { blob_id: evBlob },
-          rejected_ref: rejBlob ? { blob_id: rejBlob, voxels: rej!.voxels } : null,
+          // each ref names the attachment its blob really has (another case may have stored the same bytes first)
+          seg_ref: { blob_id: segBlob.id, attachment: segBlob.attachment }, markups_ref: { blob_id: mkBlob.id, attachment: mkBlob.attachment },
+          events_ref: { blob_id: evBlob.id, attachment: evBlob.attachment },
+          rejected_ref: rejBlob ? { blob_id: rejBlob.id, attachment: rejBlob.attachment, voxels: rej!.voxels } : null,
           anatomy: md.anatomy, model: md.model, complete: complete[bit], cleared: st.cleared.has(bit) || st.muted[st.slotOf(bit)],
           voxels: seg.voxels, ml: +seg.ml.toFixed(3), extent_ijk: seg.extent,
-          nodes, candidate_threshold: { code: candCode, p_lo: pLo(candCode) },
+          nodes, candidate_threshold: { code: candCode, p_lo: pLo(candCode) }, rulers: rulersOut,
           large_outputs: {
             flag_ml: fpMl,
             components: large.filter((l) => l.bit === bit).map((l) => ({ ml: +l.ml.toFixed(2), voxels: l.voxels, rep_ijk: l.rep,
@@ -1302,6 +1864,7 @@ async function main() {
       }
       st.dirty.clear();
       st.rejDirty = false;
+      if (saved.length) rulersDirty = false;
       unsaved = false;
       $("save-state").textContent = saved.length ? `saved ${saved.join(", ")} · ${new Date().toLocaleTimeString()}` : "nothing changed";
       ($("save-state") as HTMLElement).style.color = "#7ad992";
@@ -1347,8 +1910,8 @@ async function main() {
   layerBox("ly-rejected", (on) => { labels.layers.rejected = on; labels.writePalette(); });
   ($("fill") as HTMLInputElement).oninput = (e) => {
     fillOpacity = +(e.target as HTMLInputElement).value / 100;
-    if (!overlaysHidden) slice.setOverlayOpacity(fillOpacity);
-    drawAll();
+    if (outlineMode) setOutlineMode(false);           // moving the fill slider means: show the fill
+    else { applyOverlayStyle(); drawAll(); }
   };
   ($("link-zoom") as HTMLInputElement).onchange = (e) => { linkZoom = (e.target as HTMLInputElement).checked; (e.target as HTMLInputElement).blur(); };
   ($("zoom-toggle") as HTMLButtonElement).onclick = () => toggleWhole();
@@ -1368,9 +1931,9 @@ async function main() {
   // ── go: the whole scan, the four segmentations only ─────────────────────────
   staleResid({ lo: [0, 0, 0], hi: st.dims.map((d) => d - 1) });   // the heat is computed when first shown
   candSlider.value = String(codeToSlider(candCode, TICKS, SLIDER_LO_P));
-  showCandThr(); applyHeat();
+  showCandThr(); applyHeat(); applyOverlayStyle();
   fpSlider.value = String(fpToSlider(fpMl));
-  renderEdit(); renderAnat(); refreshCandidates();
+  renderEdit(); renderAnat(); renderRulers(); refreshCandidates();
   $("large-count").textContent = "checking…";
   const first = [...meta.auto_points].sort((a, b) => b.voxels - a.voxels)[0];
   if (first) { focusBox = { lo: first.bbox.lo, hi: first.bbox.hi }; jumpTo(ijkToRas(first.seed_ijk)); focus = ijkToRas(first.seed_ijk); }
@@ -1429,7 +1992,22 @@ async function main() {
       return [r.left + q.u * r.width, r.top + q.v * r.height];
     },
     sliceTo: (ijk: Vec3i) => { jumpTo(ijkToRas(ijk)); drawAll(); },
-    toggleOverlays, setBrush: (b: "none" | "paint" | "erase") => setBrush(b),
+    toggleOverlays, setBrush: (b: "none" | "paint" | "erase") => setBrush(b), brush: () => brush, painting: () => painting,
+    rulers: () => rulers.map((r) => ({ ...r, mm: +rulerLen(r.p1, r.p2).toFixed(2) })), rulerMode: () => rulerMode, setRulerMode,
+    rulerSel: () => rulerSel, rulersDirty: () => rulersDirty, gotoRuler, deleteRuler,
+    maxView: () => maxView, max3d: () => max3d, setMax, setMax3d, outlineMode: () => outlineMode, setOutlineMode,
+    /** Marching-ants loops on a view's slice (0 when there is no preview there). */
+    antsLoops: (o: Orientation = "axial") => antsOf(o)?.loops.length ?? 0,
+    jumpMark: () => jumpMark && { ijk: rasToIjk(jumpMark.ras), live: performance.now() < jumpMark.until },
+    /** The 3D view's pick at (u, v) in [0, 1] (RAS, or null for no surface there). */
+    pick3d: async (u: number, v: number) => { draw3d(); return await scene.pick(u, v); },
+    offsets: () => ({ ...off }), sliceIndexOf: (o: Orientation) => sliceIndex(o),
+    /** Page (CSS px) position of an RAS point in a view. */
+    screenOfRas: (o: Orientation, ras: Vec3) => {
+      const r = ov[o].getBoundingClientRect();
+      const q = slice.rasToView(o, off[o], ras, r.width / r.height);
+      return [r.left + q.u * r.width, r.top + q.v * r.height];
+    },
   };
 }
 

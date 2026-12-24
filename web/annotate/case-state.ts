@@ -418,8 +418,13 @@ export class CaseState {
     }
     const old = new Uint8Array(voxels.length);
     for (let k = 0; k < voxels.length; k++) old[k] = this.seg[voxels[k]] & KEEP;
-    this.undo.push({ label, idx: voxels, old, nodesLen: this.nodes.length, muted: [...this.muted] });
-    if (this.undo.length > 200) this.undo.shift();
+    this.pushUndo({ label, idx: voxels, old, nodesLen: this.nodes.length, muted: [...this.muted] });
+  }
+  /** Undo steps dropped off the bottom of the stack (it keeps the last 200). */
+  private undoDropped = 0;
+  private pushUndo(u: UndoRec) {
+    this.undo.push(u);
+    if (this.undo.length > 200) { this.undo.shift(); this.undoDropped++; }
   }
   private stroke: Map<number, number> | null = null;
   private strokeLabel = "";
@@ -432,12 +437,15 @@ export class CaseState {
     const idx = new Int32Array(m.size), old = new Uint8Array(m.size);
     let k = 0;
     for (const [i, v] of m) { idx[k] = i; old[k] = v; k++; }
-    this.undo.push({ label: this.strokeLabel, idx, old, nodesLen: this.strokeNodes, muted: [...this.muted] });
-    if (this.undo.length > 200) this.undo.shift();
+    this.pushUndo({ label: this.strokeLabel, idx, old, nodesLen: this.strokeNodes, muted: [...this.muted] });
   }
+  /** A paint/erase stroke is open (beginStroke without endStroke yet). */
+  get stroking(): boolean { return this.stroke !== null; }
 
-  /** Undo-stack depth: an edit session remembers it so Cancel can revert everything it did. */
-  undoDepth(): number { return this.undo.length; }
+  /** Undo position: an edit session remembers it so Cancel can revert everything it did. It counts
+   *  steps ever pushed (minus undone), so it keeps rising when the stack is full and old steps drop
+   *  off; Cancel reverts while it is above the edit's mark AND a step is left to undo. */
+  undoDepth(): number { return this.undoDropped + this.undo.length; }
 
   undoLast(): string | null {
     const u = this.undo.pop();

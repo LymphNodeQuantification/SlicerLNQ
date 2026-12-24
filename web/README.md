@@ -156,7 +156,9 @@ have no ROI box and no voxel cap, so the whole connected region is used however 
     deno run -A --no-check web/test/annotate-workflow.ts http://localhost:8792 --case MED_LYMPH_047 --save
     deno run -A --no-check web/test/annotate-large.ts http://localhost:8792 --case MED_LYMPH_087   # no save
     deno run -A --no-check web/test/annotate-large-persist.ts http://localhost:8792 --case MED_LYMPH_001
-    # Google sign-in end to end, on the local production-shaped stack (ops/lnq-auth/e2e/local_stack.py)
+    # paint mode / Esc, marching ants, fill/outline, double-click maximize, shift+move jump (slices + 3D), rulers
+    deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save
+    # sign-in end to end, on the local production-shaped stack (ops/lnq-auth/e2e/local_stack.py)
     deno run -A --no-check web/test/annotate-auth-e2e.ts http://localhost:8443 --couch-conf LOCAL.conf
     # --save tests write to whatever db the server uses: never point them at a case someone is reviewing
     ~/lnq-data/qc-venv/bin/python web/test/check-saved.py --db lnq-dev   # SimpleITK: CT grid, binary, counts, sha

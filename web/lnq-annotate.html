@@ -19,6 +19,10 @@
   main { flex:1; display:flex; min-height:0; position:relative; }
   #views { flex:1; display:grid; grid-template-columns:1.6fr 1fr; grid-template-rows:1fr 1fr; gap:2px; background:var(--line); min-width:0; }
   #cell-axial { grid-row: 1 / span 2; }
+  /* double-click a view: it fills the view area (again: back) */
+  #views.maxed { grid-template-columns:1fr; grid-template-rows:1fr; }
+  #views.maxed .cell { display:none; }
+  #views.maxed .cell.max { display:block; grid-row:1; grid-column:1; }
   .cell { position:relative; background:#000; min-width:0; min-height:0; }
   .cell.active { outline:1px solid #3b4f78; outline-offset:-1px; }
   .cell canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
@@ -32,6 +36,8 @@
                  background:rgba(10,14,22,.92); border:2px solid #fff; box-shadow:0 2px 12px rgba(0,0,0,.6); }
   #mode-banner b { font-size:14px; }
   #mode-banner.remove { border-color:#ff5a64 !important; }
+  #mode-banner.ruler { border-color:#ffd166 !important; }
+  #mode-banner .ants { padding:0 3px; border:1.5px dashed #fff; outline:1.5px solid #000; outline-offset:-3px; }
   .probe { position:absolute; left:6px; bottom:6px; z-index:3; pointer-events:none; font:11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
            color:#e8eef8; background:rgba(5,8,14,.72); border-radius:4px; padding:3px 6px; display:none; white-space:pre; max-width:95%; }
   .probe .lab { color:#fff; font-weight:600; }
@@ -44,6 +50,8 @@
   aside { width:340px; flex:none; padding:10px 12px; border-left:1px solid var(--line); background:var(--panel); overflow-y:auto; }
   aside section { margin-bottom:14px; }
   aside h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:0 0 6px; font-weight:600; display:flex; justify-content:space-between; gap:6px; }
+  aside h2 > span:first-child { white-space:nowrap; }
+  aside h2 .hint { text-transform:none; letter-spacing:0; font-weight:400; font-size:11px; text-align:right; }
   label { display:flex; align-items:center; gap:6px; margin:3px 0; }
   input[type=range] { width:100%; accent-color:var(--accent); }
   input[type=number] { width:58px; background:#0d1219; color:var(--ink); border:1px solid var(--line); border-radius:4px; padding:2px 4px; }
@@ -89,6 +97,18 @@
   #c3d { width:100%; aspect-ratio:1.6; display:block; background:#05070b; border:1px solid var(--line); border-radius:5px; }
   #sec-3d { display:none; }
   body.editing #sec-3d { display:block; }
+  /* double-click the 3D view: it covers the view area (again: back) */
+  body.editing.max-3d #sec-3d { display:flex; flex-direction:column; position:absolute; left:0; top:0; bottom:0; right:340px;
+                                z-index:4; margin:0; padding:8px 10px; background:var(--bg); }
+  body.max-3d #c3d { flex:1; min-height:0; aspect-ratio:auto; }
+  #rulers { max-height:150px; overflow-y:auto; border:1px solid var(--line); border-radius:5px; }
+  #rulers tr { cursor:pointer; }
+  #rulers td { white-space:nowrap; }
+  #rulers td.rname { white-space:normal; word-break:break-word; max-width:110px; }
+  #rulers tr:hover { background:#1b2433; }
+  #rulers tr.cur { background:#2a3550; }
+  #rulers td button { padding:0 6px; font-size:11px; }
+  input.rname-in { width:100%; background:#0d1219; color:var(--ink); border:1px solid var(--accent); border-radius:4px; padding:1px 4px; font:inherit; }
   #toast { position:fixed; left:50%; top:52px; transform:translateX(-50%); background:#22304a; border:1px solid #3b4f78;
            padding:6px 14px; border-radius:6px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:10; }
   #toast.show { opacity:1; }
@@ -124,10 +144,12 @@
           <p>Step through the axials with <kbd>↑</kbd> <kbd>↓</kbd> (<kbd>PgUp</kbd> <kbd>PgDn</kbd> ×10).</p>
           <p><b>Click a segmented node</b> to edit it: extent threshold, paint, erase, or remove it.</p>
           <p><b>Click an unlabeled node</b> to add it: set its extent with the slider, then paint/erase if needed.</p>
-          <p>Or pick a <b>candidate</b> below. <kbd>space</kbd> hides/shows all overlays.</p>
+          <p>Or pick a <b>candidate</b> below. <kbd>space</kbd> hides/shows all overlays, <kbd>o</kbd> switches fill / outline.</p>
+          <p><b>Shift+move</b> (no button) over a view jumps the other views there; <b>double-click</b> a view to enlarge it.</p>
           <p><b>Large outputs</b> (below) are flagged as possible false positives: <b>keep</b> the real ones, remove the rest.</p>
           <p>New here? The <a href="./help/guide.html" target="lnq-help" rel="noopener">user guide</a> walks through each task; <kbd>?</kbd> opens the cheat sheet.</p>
-          <div class="row" style="margin-top:6px"><button id="b-remove-mode" title="r: click nodes to remove them as false positives">Remove nodes… <kbd>r</kbd></button></div>
+          <div class="row" style="margin-top:6px"><button id="b-remove-mode" title="r: click nodes to remove them as false positives">Remove nodes… <kbd>r</kbd></button>
+            <button id="b-ruler" title="c: drag across a node in any view to measure it">Ruler <kbd>c</kbd></button></div>
         </div>
         <div id="node-edit">
           <div id="node-title">—</div>
@@ -151,7 +173,7 @@
     </section>
 
     <section id="sec-3d">
-      <h2><span>Node in 3D</span><span class="muted">drag to rotate</span></h2>
+      <h2><span>Node in 3D</span><span class="hint">drag: rotate · shift+move: jump · double-click: enlarge / back</span></h2>
       <canvas id="c3d"></canvas>
     </section>
 
@@ -171,6 +193,13 @@
       <div id="cands" style="margin-top:4px"><table><tbody id="cand-body"></tbody></table></div>
     </section>
 
+    <section id="sec-rulers">
+      <h2><span>Rulers</span><span class="muted" id="ruler-count">none</span></h2>
+      <div class="row"><button id="b-ruler2" title="c: drag across a node in any view to measure it">Ruler <kbd>c</kbd></button>
+        <span class="muted">click a row to go there · <kbd>del</kbd> deletes the one under the pointer</span></div>
+      <div id="rulers" style="margin-top:4px"><table><tbody id="ruler-body"></tbody></table></div>
+    </section>
+
     <section>
       <h2><span>Segmentations</span><span class="muted">show · mL · clear (all TN) · complete</span></h2>
       <table><tbody id="anat-body"></tbody></table>
@@ -185,6 +214,8 @@
         <tr><td><input type="checkbox" id="ly-rejected" checked></td><td><span class="sw" style="background:#ff3c46;opacity:.6"></span></td><td>removed false positives</td><td><kbd>x</kbd></td></tr>
         <tr><td><input type="checkbox" id="ly-heat"></td><td><span class="sw" style="background:linear-gradient(90deg,#0a3a55,#00b4ff,#fff)"></span></td><td>residual heat (candidate threshold)</td><td><kbd>h</kbd></td></tr>
       </tbody></table>
+      <div class="row" style="margin-top:4px"><span class="muted" style="width:70px">nodes as</span>
+        <button id="st-fill" title="o: filled, with an outline">Fill</button><button id="st-outline" title="o: outline only, the CT shows through">Outline <kbd>o</kbd></button></div>
       <label><span class="muted" style="width:70px">fill</span><input type="range" id="fill" min="0" max="100" value="35"></label>
       <div class="row">
         <label style="margin:0"><input type="checkbox" id="link-zoom" checked> link zoom</label>
@@ -207,8 +238,8 @@
 <div id="toast"></div>
 
 <footer>
-  <kbd>↑</kbd><kbd>↓</kbd> slice · <b>click</b> node = edit it · <b>click</b> unlabeled = add node · <kbd>r</kbd> remove mode · <kbd>space</kbd> overlays ·
-  <kbd>k</kbd> keep · <kbd>⏎</kbd> done · <kbd>esc</kbd> cancel · <kbd>u</kbd> undo · <kbd>n</kbd><kbd>p</kbd> candidates · <kbd>z</kbd> zoom in/out ·
-  <b>wheel</b> slice · <b>⌘wheel</b> zoom · <b>shift-drag</b> pan · <kbd>s</kbd> save · <kbd>?</kbd> help
+  <kbd>↑</kbd><kbd>↓</kbd> slice · <b>click</b> node = edit it · <b>click</b> unlabeled = add node · <kbd>r</kbd> remove mode · <kbd>c</kbd> ruler · <kbd>space</kbd> overlays · <kbd>o</kbd> outline ·
+  <kbd>k</kbd> keep · <kbd>⏎</kbd> done · <kbd>esc</kbd> back out / cancel · <kbd>u</kbd> undo · <kbd>n</kbd><kbd>p</kbd> candidates · <kbd>z</kbd> zoom in/out ·
+  <b>wheel</b> slice · <b>⌘wheel</b> zoom · <b>shift-drag</b> pan · <b>shift+move</b> jump · <b>double-click</b> enlarge · <kbd>s</kbd> save · <kbd>?</kbd> help
 </footer>
 <script type="module" src="./lnq-annotate.js"></script>

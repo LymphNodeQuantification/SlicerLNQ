@@ -68,8 +68,9 @@ export class LabelTexture {
 
   /** Which provenance layers are drawn (the Layers panel). */
   layers = { model: true, added: true, preview: true, rejected: true };
-  /** An existing node is being re-thresholded: its PREVIEW is the new extent, so selected voxels
-   *  outside the preview are drawn as gone and the preview looks like the selected node. */
+  /** An existing node is being re-thresholded: its PREVIEW is the new extent. The node keeps its
+   *  own colour at the original extent (faded where the new extent drops it, a light tint where it
+   *  adds), and the app draws the new extent as marching ants. */
   adjusting = false;
 
   /** One palette entry per byte value. The model's own p>=0.5 output is the anatomy colour at
@@ -90,14 +91,21 @@ export class LabelTexture {
         if (v & NEW) {
           if (L.added) { r = r + (255 - r) * 0.55; g = g + (255 - g) * 0.55; b = b + (255 - b) * 0.55; a = 255; }
         } else if (L.model) a = 175;
-        // the node being EDITED: near-white and fully opaque, unmistakable in every view
         if (v & SEL) {
-          if (this.adjusting && !(v & PREVIEW)) continue;          // dropped by the new extent
-          r = r + (255 - r) * 0.8; g = g + (255 - g) * 0.8; b = b + (255 - b) * 0.8; a = 255;
+          if (this.adjusting) {
+            // re-thresholding: the node at its ORIGINAL extent keeps its own colour (the new extent
+            // is the marching-ants outline on top); the part the new extent drops is faded
+            if (!(v & PREVIEW)) a = Math.round(a * 0.35);
+          } else {
+            // the node being EDITED: near-white and fully opaque, unmistakable in every view
+            r = r + (255 - r) * 0.8; g = g + (255 - g) * 0.8; b = b + (255 - b) * 0.8; a = 255;
+          }
         }
       } else if ((v & PREVIEW) && !(v & ANAT_MASK) && L.preview) {
-        const c = this.previewColor, f = this.adjusting ? 0.8 : 0.7;
-        r = c[0] + (255 - c[0]) * f; g = c[1] + (255 - c[1]) * f; b = c[2] + (255 - c[2]) * f; a = 255;
+        // a new node's extent: near-white tinted by its anatomy; while re-thresholding, what the
+        // new extent ADDS to the node: a lighter, translucent tint inside the ants
+        const c = this.previewColor, f = this.adjusting ? 0.5 : 0.7;
+        r = c[0] + (255 - c[0]) * f; g = c[1] + (255 - c[1]) * f; b = c[2] + (255 - c[2]) * f; a = this.adjusting ? 150 : 255;
       } else if ((v & REJ) && !(v & ANAT_MASK) && L.rejected) {
         r = 255; g = 60; b = 70; a = 80;
       }

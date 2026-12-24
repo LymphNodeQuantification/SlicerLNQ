@@ -29,3 +29,6 @@ CMakeFiles/
 # Web app build/dev artifacts
 web/dist/
 __pycache__/
+
+# Meeting transcripts and tester feedback: private, never committed (the repo is public)
+web/feedback/
