@@ -1,0 +1,35 @@
+{
+  "_about": "Ten-minute check of the review reader on real data before a long run: two start-up cases (painted, or outlined with nnInteractive in 'smoke-review-prompt'), then judging only, with live training and one short night. Watch the size of oplog/ as well as the curve.",
+  "minutes": 14,
+  "eval_every": 7,
+  "test_cases": 2,
+  "base": {
+    "engine": {
+      "order": "uncertainty",
+      "quiet_cases": 2
+    },
+    "robot": {
+      "mode": "review",
+      "review_questions": 12,
+      "startup_cases": 2
+    },
+    "schedule": {
+      "session_minutes": 7,
+      "overnight_steps": 60
+    },
+    "trainer": {
+      "steps_per_second": 0.2,
+      "publish_every_s": 180,
+      "lr": 0.0001,
+      "consistency": 0.1
+    }
+  },
+  "variants": {
+    "smoke-review": {},
+    "smoke-review-prompt": {
+      "robot": {
+        "startup_tool": "prompt"
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "_about": "Mediastinal nodes from a backbone that has never been shown them (axillary-v1). The robot certifies cases (finds and paints every node) because a silent model asks no useful questions. Four hours of simulated reader time, scored on 20 held-out cases.",
+  "minutes": 240,
+  "eval_every": 30,
+  "test_cases": 20,
+  "base": {
+    "engine": {"order": "uncertainty"},
+    "head": {"anchor": 0.1},
+    "robot": {"mode": "complete"},
+    "trainer": null
+  },
+  "variants": {
+    "head-only": {},
+    "with-trainer": {
+      "trainer": {"steps_per_second": 1.0, "publish_every_s": 900, "lr": 1e-4,
+                  "consistency": 0.1}
+    },
+    "with-trainer-mixed": {
+      "robot": {"mode": "mixed", "complete_every": 2},
+      "trainer": {"steps_per_second": 1.0, "publish_every_s": 900, "lr": 1e-4,
+                  "consistency": 0.1}
+    },
+    "with-trainer-random-order": {
+      "engine": {"order": "random"},
+      "trainer": {"steps_per_second": 1.0, "publish_every_s": 900, "lr": 1e-4,
+                  "consistency": 0.1}
+    }
+  }
+}

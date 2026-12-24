@@ -1,0 +1,31 @@
+{
+ "_about": "Ten-minute end-to-end check of session, night, publish and swap on a small session. Run this before any long benchmark.",
+ "minutes": 20,
+ "eval_every": 10,
+ "test_cases": 2,
+ "base": {
+  "robot": {
+   "mode": "complete"
+  },
+  "schedule": {
+   "session_minutes": 10,
+   "overnight_steps": 40
+  },
+  "trainer": {
+   "steps_per_second": 0.0,
+   "lr": 0.0001,
+   "consistency": 0.1,
+   "gate": false
+  }
+ },
+ "variants": {
+  "smoke": {},
+  "smoke-live": {
+   "trainer": {
+    "steps_per_second": 0.2,
+    "publish_every_s": 300,
+    "gate": false
+   }
+  }
+ }
+}

@@ -1,9 +1,13 @@
 # SlicerLNQ
 
-3D Slicer extension for the LNQ (Lymph-Node Quantification) project. Two modules:
+3D Slicer extension for the LNQ (Lymph-Node Quantification) project. Modules:
 
 - **LymphNodeQuantifier** — multi-region segmentation against any CT loaded in the scene. Lists every model registered in [`lnq-segmenter`](https://github.com/pieper/lnq-segmenter) as a checkbox; queued runs land in a single composite `vtkMRMLSegmentationNode` with per-region SNOMED-CT tags and colors. Use this if all you want is "segment lymph nodes on this CT."
 - **LNQStudio** — tabbed workflow against a running [SlicerLNQ-Chronicle](https://github.com/pieper/SlicerLNQ-Chronicler) backend (CouchDB + dicomweb-server on Jetstream2): cohorts, protocols, projects, annotation, training observability, model deployment.
+- **LNQReview** — cohort list and case review of model outputs against ground truth.
+- **LNQTrainer** *(experimental, work in progress)* — live closed-loop training: a reader judges candidates, a GPU server refits on each answer. See [LNQTrainer/README.md](LNQTrainer/README.md).
+
+The browser tools (LNQ Annotate, the web worklist/review, and the experimental LNQ Trainer page) live in [web/](web/README.md).
 
 Design context: [docs/architecture.md](docs/architecture.md) (system-level) and [docs/plans.md](docs/plans.md) (UX vision). The Chronicle data model — JSON Schemas + the `validate_doc_update` enforcement — lives in [SlicerLNQ-Chronicler/schemas/](https://github.com/pieper/SlicerLNQ-Chronicler/tree/main/schemas) and [SlicerLNQ-Chronicler/design/](https://github.com/pieper/SlicerLNQ-Chronicler/tree/main/design).
 

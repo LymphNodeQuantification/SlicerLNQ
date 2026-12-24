@@ -6,6 +6,10 @@
  *
  *   deno run -A --config web/deno.json web/serve.ts [--port 8788] [--payloads DIR]
  *
+ * LNQ Trainer: --trainer DIR mounts replay bundles at /trainer/<name>/ (lnq-trainer.html?replay=).
+ *   --trainer-api URL --trainer-token TOKEN   proxies /trainer-api/* to a running trainer server
+ *                                             (lnq-trainer.html?server), token kept server-side.
+ *
  * LNQ Annotate additions:
  *   --db lnq-dev            the ONE CouchDB database /couch/* is mapped onto (default lnq-dev).
  *                           Production `lnq` is refused unless --allow-production yes.
@@ -28,6 +32,13 @@ const payloads = args.get("payloads") ??
 // viewer should show; nothing is cropped or resampled on the way out.
 const data = args.get("data") ??
   new URL("../../../../lnq-data/idc/ct_lymph_nodes", import.meta.url).pathname;
+// LNQ Trainer replay bundles (lnq_trainer_server export-replay), mounted at /trainer.
+const trainer = args.get("trainer") ??
+  new URL("../../../../lnq-data/trainer-replays", import.meta.url).pathname;
+// A running LNQ Trainer server (usually an ssh tunnel to the GPU host), reached by the page as
+// /trainer-api/*. Its bearer token stays here, like the Chronicle credential.
+const trainerApi = (args.get("trainer-api") ?? "").replace(/\/$/, "");
+const trainerToken = args.get("trainer-token") ?? Deno.env.get("LNQ_TRAINER_TOKEN") ?? "";
 const here = new URL(".", import.meta.url).pathname;
 
 // ── LNQ Annotate: dev database proxy ────────────────────────────────────────────
@@ -154,7 +165,18 @@ Deno.serve({ port }, async (req) => {
   }
   const ct = p.match(/^\/data\/ct_lymph_nodes\/nrrd\/(MED|ABD)_LYMPH_(\d{3})_0000\.nrrd$/);
   if (ct) return serveFile(`${data}/nrrd/${ct[1]}_LYMPH_${ct[2]}_0000.nrrd`);
+  if (p.startsWith("/trainer-api/")) {
+    if (!trainerApi) return new Response("no trainer server: start with --trainer-api URL --trainer-token TOKEN", { status: 503 });
+    const r = await fetch(trainerApi + url.pathname.slice("/trainer-api".length) + url.search, {
+      method: req.method,
+      headers: { authorization: `Bearer ${trainerToken}`, "content-type": req.headers.get("content-type") ?? "application/json" },
+      body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer(),
+    }).catch((e) => new Response(`trainer server unreachable: ${e.message}`, { status: 502 }));
+    return new Response(r.body, { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "application/octet-stream",
+      "cache-control": r.headers.get("cache-control") ?? "no-store" } });
+  }
   if (p.startsWith("/payloads/")) return serveFile(payloads + p.slice("/payloads".length));
+  if (p.startsWith("/trainer/") && !p.includes("..")) return serveFile(trainer + p.slice("/trainer".length));
   if (p.startsWith("/data/")) return serveFile(data + p.slice("/data".length));
 
   // Bundle <name>.js from <name>-browser.ts on demand.

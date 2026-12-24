@@ -1,0 +1,44 @@
+{
+  "_about": "The web reader. Hard start (axillary-v1 on mediastinal nodes). The starting model shows nothing on mediastinal nodes, so her first five cases are painted in full and certified, with the candidates hidden. From the sixth case on she only judges the candidates the model shows her: a false positive is removed, a true node is kept at the extent that fits it, and nothing is painted or added. She judges a thing once: a candidate she passes over is not asked again until new weights redraw it, and a case she leaves unchanged is not reopened in that sitting. One-hour sessions, training while she works and between sessions. 'review-after-5' keeps an extent that overlaps the true node by 0.3 or more; 'review-after-5-strict' only one that overlaps by 0.6 or more, which is nearer to what a radiologist would accept as an outline. 'review-after-5-certify' also ticks a case complete when no true node is left out. 'review-after-5-prompt' outlines the start-up nodes with nnInteractive (a box on one slice, then up to two corrective clicks) instead of painting them; the outlines are kept as they come out. Compare with nights-and-live in bench-mediastinal-nights.json, the same schedule with a reader who paints every node in every case.",
+  "minutes": 240,
+  "eval_every": 30,
+  "test_cases": 20,
+  "base": {
+    "engine": {
+      "order": "uncertainty"
+    },
+    "robot": {
+      "mode": "review",
+      "review_questions": 40,
+      "startup_cases": 5
+    },
+    "schedule": {
+      "session_minutes": 60,
+      "overnight_steps": 5000
+    },
+    "trainer": {
+      "steps_per_second": 1.0,
+      "publish_every_s": 900,
+      "lr": 0.0001,
+      "consistency": 0.1
+    }
+  },
+  "variants": {
+    "review-after-5": {},
+    "review-after-5-strict": {
+      "robot": {
+        "accept_dice": 0.6
+      }
+    },
+    "review-after-5-certify": {
+      "robot": {
+        "certify_clean": true
+      }
+    },
+    "review-after-5-prompt": {
+      "robot": {
+        "startup_tool": "prompt"
+      }
+    }
+  }
+}

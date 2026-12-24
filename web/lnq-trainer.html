@@ -1,0 +1,182 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LNQ Trainer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { color-scheme: dark; --bg:#0b0e14; --panel:#141a24; --line:#232c3b; --ink:#dfe7f3; --dim:#9fb3d0; --accent:#ffcc33; --warn:#ff8a5c; --bad:#ff6b74; --ok:#7ad992; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--ink);
+         font:13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow:hidden; }
+  header { display:flex; align-items:center; gap:12px; padding:8px 14px; border-bottom:1px solid var(--line); flex:none; }
+  header h1 { font-size:14px; margin:0; font-weight:600; letter-spacing:.02em; white-space:nowrap; }
+  #mode { background:#22304a; color:#cfe0ff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; letter-spacing:.08em; }
+  #case-label { color:var(--accent); font-weight:600; white-space:nowrap; }
+  #model-label { color:var(--dim); font-size:12px; white-space:nowrap; }
+  #status { color:var(--dim); font-size:12px; margin-left:auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:40vw; }
+  main { flex:1; display:flex; min-height:0; position:relative; }
+  #views { flex:1; display:grid; grid-template-columns:1.6fr 1fr; grid-template-rows:1fr 1fr; gap:2px; background:var(--line); min-width:0; }
+  #cell-axial { grid-row: 1 / span 2; }
+  .cell { position:relative; background:#000; min-width:0; min-height:0; }
+  .cell canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  .cell canvas.ov { z-index:1; touch-action:none; cursor:crosshair; }
+  .cell span.lbl { position:absolute; top:6px; left:8px; font-size:11px; color:var(--dim); letter-spacing:.06em;
+                   pointer-events:none; text-shadow:0 1px 3px #000; z-index:2; font-variant-numeric:tabular-nums; }
+  #banner { position:absolute; bottom:10px; left:0; right:380px; margin:0 auto; width:fit-content; max-width:72%;
+            z-index:5; padding:7px 14px; border-radius:7px; font-size:13px; pointer-events:none;
+            background:rgba(10,14,22,.92); border:2px solid #9fb3d0; box-shadow:0 2px 12px rgba(0,0,0,.6); }
+  #banner.remove { border-color:#ff5a64; } #banner.confirm { border-color:#7ad992; } #banner.skip { border-color:#9fb3d0; }
+  #banner.model { border-color:#6aa5ff; }
+  #banner b { font-size:14px; }
+  .sw { width:11px; height:11px; border-radius:2px; flex:none; display:inline-block; vertical-align:-1px; }
+  aside { width:380px; flex:none; padding:10px 12px; border-left:1px solid var(--line); background:var(--panel); overflow-y:auto; }
+  aside section { margin-bottom:14px; }
+  aside h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:0 0 6px; font-weight:600; display:flex; justify-content:space-between; gap:6px; }
+  label { display:flex; align-items:center; gap:6px; margin:3px 0; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  select { background:#0d1219; color:var(--ink); border:1px solid var(--line); border-radius:5px; padding:3px 6px; font:inherit; }
+  button { background:#1d2634; color:var(--ink); border:1px solid var(--line); border-radius:5px; padding:4px 9px; cursor:pointer; font-size:12px; }
+  button:hover { border-color:var(--accent); color:var(--accent); }
+  button.on { border-color:var(--accent); color:#000; background:var(--accent); }
+  button:disabled { opacity:.4; cursor:default; }
+  .row { display:flex; gap:4px; flex-wrap:wrap; align-items:center; }
+  .readout { display:flex; justify-content:space-between; font-variant-numeric:tabular-nums; color:var(--dim); font-size:12px; }
+  .readout b { color:var(--ink); font-weight:600; }
+  .muted { color:var(--dim); font-size:11px; }
+  kbd { background:#1d2634; border:1px solid var(--line); border-radius:3px; padding:0 4px; font-size:10px; color:var(--ink); }
+  #now { border:1px solid var(--line); border-radius:7px; padding:8px 10px; background:#10151e; min-height:92px; }
+  #now .what { font-weight:700; margin-bottom:3px; }
+  #now .why { color:var(--dim); font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+  td, th { padding:2px 4px; border-bottom:1px solid #1b2230; white-space:nowrap; text-align:left; }
+  th { color:var(--dim); font-weight:500; font-size:11px; position:sticky; top:0; background:#10151e; }
+  td.n, th.n { text-align:right; }
+  .list { max-height:210px; overflow-y:auto; border:1px solid var(--line); border-radius:5px; position:relative; }
+  #transport { position:sticky; top:-10px; z-index:4; background:var(--panel); padding:10px 0 8px; margin:-10px 0 8px; border-bottom:1px solid var(--line); }
+  .list tr { cursor:pointer; }
+  .list tr:hover { background:#1b2433; }
+  .list tr.cur { background:#2a3550; }
+  .kept { color:var(--ok); } .rm { color:var(--bad); } .skip { color:var(--dim); }
+  #chart { width:100%; height:150px; display:block; }
+  #chart-tip { position:fixed; z-index:20; display:none; pointer-events:none; background:#0d1219; border:1px solid var(--line);
+               border-radius:5px; padding:4px 8px; font-size:11px; color:var(--ink); white-space:nowrap; }
+  .legend { display:flex; gap:12px; font-size:11px; color:var(--dim); margin:2px 0 4px; flex-wrap:wrap; }
+  .live-only { display:none; }
+  body.live .live-only { display:block; }
+  body.live #mode { background:#1f5131; color:#c9f5d6; }
+  #outline-box { border:2px dashed #fff; border-radius:7px; padding:8px 10px; background:#10151e; margin-bottom:6px; }
+  body.outlining .cell canvas.ov { cursor:cell; }
+  #pick-box { border:2px solid #fff; border-radius:7px; padding:8px 10px; background:#10151e; }
+  #extent { accent-color:#fff; }
+  #b-keep { border-color:#3c7a4f; } #b-remove { border-color:#8a3a40; }
+  footer { flex:none; padding:5px 14px; border-top:1px solid var(--line); color:var(--dim); font-size:11px; }
+</style>
+
+<header>
+  <h1>LNQ Trainer</h1>
+  <span id="mode">REPLAY</span>
+  <span id="case-label">—</span>
+  <span id="model-label"></span>
+  <span id="status">starting…</span>
+</header>
+
+<main>
+  <div id="banner">loading…</div>
+  <div id="views">
+    <div class="cell" id="cell-axial"><canvas id="c-axial"></canvas><canvas id="o-axial" class="ov"></canvas><span class="lbl" id="l-axial">axial</span></div>
+    <div class="cell" id="cell-coronal"><canvas id="c-coronal"></canvas><canvas id="o-coronal" class="ov"></canvas><span class="lbl" id="l-coronal">coronal</span></div>
+    <div class="cell" id="cell-sagittal"><canvas id="c-sagittal"></canvas><canvas id="o-sagittal" class="ov"></canvas><span class="lbl" id="l-sagittal">sagittal</span></div>
+  </div>
+  <aside>
+    <section id="transport">
+      <h2><span>Playback</span><span id="who" class="muted"></span></h2>
+      <div class="row">
+        <button id="b-prev-case" title="[: previous case">⏮</button>
+        <button id="b-back" title="←: one action back">◀</button>
+        <button id="b-play" title="space: play / pause">▶ play</button>
+        <button id="b-fwd" title="→: one action forward">▶|</button>
+        <button id="b-next-case" title="]: next case">⏭</button>
+        <select id="speed" title="reader seconds per second of playback">
+          <option value="1">1×</option><option value="4" selected>4×</option><option value="16">16×</option><option value="0">as fast as it loads</option>
+        </select>
+      </div>
+      <input type="range" id="scrub" min="0" max="0" value="0" step="1">
+      <div class="readout"><span>action <b id="r-step">–</b></span><span>reader time <b id="r-time">–</b></span></div>
+    </section>
+
+    <section id="live" class="live-only">
+      <h2><span>Your case</span><span class="muted" id="cands-n"></span></h2>
+      <div id="live-none" class="muted">No case open.</div>
+      <div id="live-case">
+        <div id="pick-box">
+          <div id="pick-title" class="what">—</div>
+          <div class="readout"><span>extent</span><b id="pick-level">–</b></div>
+          <input type="range" id="extent" min="0" max="1000" value="500" step="1" title="left = bigger: a lower probability level">
+          <div class="row">
+            <button id="b-keep" title="⏎: keep as a node, at this extent">keep <kbd>⏎</kbd></button>
+            <button id="b-remove" title="r: not a node">remove <kbd>r</kbd></button>
+            <button id="b-pass" title="esc: no extent fits; say nothing">pass <kbd>esc</kbd></button>
+          </div>
+        </div>
+        <div id="outline-box" style="display:none">
+          <div id="outline-title" class="what">—</div>
+          <div class="muted">Click to add to it, <kbd>⌥</kbd>+click to cut from it, or drag a new box.</div>
+          <div class="row" style="margin-top:4px">
+            <button id="b-outline-keep" title="⏎: keep this outline as a node">keep <kbd>⏎</kbd></button>
+            <button id="b-outline-discard" title="esc: throw it away">discard <kbd>esc</kbd></button>
+          </div>
+        </div>
+        <div class="list" style="margin-top:6px"><table id="cands"></table></div>
+        <label><input type="checkbox" id="auto-next" checked> go to the next candidate after each answer</label>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button id="b-outline" title="a: outline a node the model does not show. Drag a box round it on one slice, or click in it.">outline a node <kbd>a</kbd></button>
+        <button id="b-next">next case</button>
+        <button id="b-undo" title="u: take back the last answer">undo <kbd>u</kbd></button>
+        <button id="b-complete" title="every node in this scan is kept: the rest is background">case complete</button>
+      </div>
+      <div class="muted" style="margin-top:4px">Click a candidate in the list or in a view. <kbd>n</kbd> <kbd>p</kbd> next / previous.</div>
+    </section>
+
+    <section>
+      <h2>This action</h2>
+      <div id="now"><div class="what" id="now-what">—</div><div class="why" id="now-why"></div></div>
+    </section>
+
+    <section>
+      <h2><span>How the model is doing</span><span class="muted" id="chart-sub"></span></h2>
+      <div class="legend">
+        <span><span class="sw" style="background:#338ced"></span> with her answers (live)</span>
+        <span><span class="sw" style="background:#e76624"></span> network alone</span>
+      </div>
+      <canvas id="chart"></canvas>
+      <div class="muted">Overlap (Dice) with the truth on held-out cases, against reader time. The line marks where playback is.</div>
+    </section>
+
+    <section>
+      <h2><span>Cases, in the order she saw them</span><span class="muted" id="visits-n"></span></h2>
+      <div class="list"><table id="visits"></table></div>
+    </section>
+
+    <section>
+      <h2><span>Actions in this case</span><span class="muted" id="acts-n"></span></h2>
+      <div class="list"><table id="acts"></table></div>
+    </section>
+
+    <section>
+      <h2>Display</h2>
+      <label><input type="checkbox" id="show-cand"> <span class="sw" style="background:#ffb000"></span> the model's candidates <kbd>c</kbd> <span class="muted" id="cand-note"></span></label>
+      <label><input type="checkbox" id="show-heat"> <span class="sw" style="background:#00aae6"></span> lower probabilities (heat) <kbd>h</kbd></label>
+      <label><input type="checkbox" id="show-kept" checked> <span class="sw" style="background:#fff0b0"></span> kept as a node</label>
+      <label><input type="checkbox" id="show-removed" checked> <span class="sw" style="background:#ff3c46"></span> removed as a false positive</label>
+      <label id="truth-row"><input type="checkbox" id="show-truth"> <span class="sw" style="background:#39d98a"></span> the truth the robot answered from <kbd>t</kbd></label>
+      <label><input type="checkbox" id="follow" checked> zoom to each action <kbd>z</kbd></label>
+      <div class="row"><span class="muted">window</span><select id="wl-preset"></select></div>
+    </section>
+  </aside>
+</main>
+<div id="chart-tip"></div>
+<footer>
+  <kbd>space</kbd> play / pause · <kbd>←</kbd> <kbd>→</kbd> one action · <kbd>[</kbd> <kbd>]</kbd> case ·
+  wheel = slices · <kbd>⌘</kbd>+wheel = zoom · every action and the picture after it come from the session's action log; nothing is recomputed
+</footer>
+<script type="module" src="./lnq-trainer.js"></script>

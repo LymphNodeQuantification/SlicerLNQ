@@ -177,3 +177,18 @@ Results as of 2026-11-22:
 - Production deploy (built and tested locally; waiting on the Google client, see the runbook). ORCID.
 - Desktop-Slicer load check of the written `.seg.nrrd`/`.mrk.json`.
 - Moving the generic pieces into SlicerLive (Phase C).
+
+## LNQ Trainer page (experimental, work in progress)
+
+`lnq-trainer.html` is the reader's side of [LNQ Trainer](../LNQTrainer/README.md): judge candidates
+while a GPU server refits the model on each answer. It is not deployed anywhere; try it from the
+dev server.
+
+    # replay a recorded session (bundles from lnq_trainer_server export-replay, default ~/lnq-data/trainer-replays)
+    deno run -A --config web/deno.json web/serve.ts --port 8791 --db lnq-dev --trainer DIR
+    #   http://localhost:8791/lnq-trainer.html?replay=trainer/<bundle>/
+    # live: proxy a running trainer server (usually an ssh tunnel); its token stays in the dev server
+    deno run -A --config web/deno.json web/serve.ts --port 8791 --db lnq-dev \
+        --trainer-api http://localhost:18765 --trainer-token "$LNQ_TRAINER_TOKEN"
+    #   http://localhost:8791/lnq-trainer.html?server
+    deno run -A --no-check web/test/trainer-replay.ts 'http://localhost:8791/lnq-trainer.html?replay=trainer/<bundle>/'

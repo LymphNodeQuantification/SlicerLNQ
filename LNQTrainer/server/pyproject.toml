@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lnq-trainer-server"
+version = "0.1.0"
+description = "Live closed-loop training server for LNQ Trainer (3D Slicer): answers in, probabilities out."
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "scipy",
+  "torch>=2.1",
+  "SimpleITK",
+  "connected-components-3d",
+  "fastapi",
+  "uvicorn",
+  "requests",
+]
+
+[project.optional-dependencies]
+# The real backbone. Not needed for the CPU phantom tests.
+nnunet = ["nnunetv2>=2.6", "lnq-segmenter"]
+dev = ["pytest", "httpx"]
+
+[project.scripts]
+lnq-trainer-server = "lnq_trainer_server.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["lnq_trainer_server*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
