@@ -145,8 +145,8 @@ export class Review {
       const old = new Uint8Array(all.length);
       old.set(lifted.old);
       for (let k = lv.length; k < all.length; k++) old[k] = st.seg[all[k]];
-      st.recordWithOld(status === "accepted" ? "accept cluster" : "reject cluster", all, old, onUndo);
-    } else st.record(status === "accepted" ? "accept cluster" : "reject cluster", voxels, onUndo);
+      st.recordWithOld(status === "accepted" ? "accept finding" : "reject finding", all, old, onUndo);
+    } else st.record(status === "accepted" ? "accept finding" : "reject finding", voxels, onUndo);
     if (lifted) st.setBits(lifted.cluster.voxels, 0, SEL);
     if (status === "accepted") st.setBits(voxels, 1 << bit, DECIDED | CAND | PREVIEW | SEL);
     else st.setBits(voxels, REJ, DECIDED | CAND | PREVIEW | SEL);
@@ -199,11 +199,11 @@ export class Review {
   reset(c: Cluster, lifted?: Lifted | null) {
     const st = this.st;
     if (lifted) {
-      st.recordWithOld("reset cluster", lifted.cluster.voxels, lifted.old, () => { this.decided = lifted.before; this.invalidate(); });
+      st.recordWithOld("reset finding", lifted.cluster.voxels, lifted.old, () => { this.decided = lifted.before; this.invalidate(); });
       st.setBits(lifted.cluster.voxels, 0, SEL);
     } else {
       const before = [...this.decided];
-      st.record("reset cluster", c.voxels, () => { this.decided = before; this.invalidate(); });
+      st.record("reset finding", c.voxels, () => { this.decided = before; this.invalidate(); });
       st.setBits(c.voxels, 0, DECIDED);
       this.decided = this.decided.filter((x) => x !== c);
     }

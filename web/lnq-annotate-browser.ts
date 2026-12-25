@@ -761,7 +761,7 @@ async function main() {
     cb.disabled = u.list.length > 0;
     cb.classList.toggle("on", complete[bit]);
     cb.textContent = complete[bit] ? "Complete ✓" : "Mark complete";
-    cb.title = u.list.length ? `${u.list.length} cluster${u.list.length > 1 ? "s" : ""} still unset` : "every cluster of this model is decided";
+    cb.title = u.list.length ? `${u.list.length} finding${u.list.length > 1 ? "s" : ""} still unset` : "every finding of this model is decided";
     renderList();
   };
   /** The tab's rows: every cluster, decided or not, in the list order. */
@@ -789,7 +789,7 @@ async function main() {
     const rows = rowsOf(bit);
     body.innerHTML = "";
     if (!rows.length) {
-      body.innerHTML = `<tr><td class="muted" style="border:0">No clusters at this threshold${rv.unset(st.slotOf(bit)).hidden ? " (only ones smaller than the floor)" : ""}.
+      body.innerHTML = `<tr><td class="muted" style="border:0">No findings at this threshold${rv.unset(st.slotOf(bit)).hidden ? " (only ones smaller than the floor)" : ""}.
         Lower the threshold to look for more, or click a missed node in a view (<kbd>b</kbd> paints one).</td></tr>`;
       return;
     }
@@ -880,7 +880,7 @@ async function main() {
     const vox = extentVoxels(), ml = vox * st.voxelMl;
     const from = c.model >= 0 ? models[c.model].anatomy : null;
     const what = c.status === "accepted" ? `✓ accepted as ${anatName(c.anatomy)}` : c.status === "rejected" ? "✗ rejected (false positive)" : c.added ? "added by you, not decided" : "unset";
-    $("e-title").innerHTML = `${c.id ? `Cluster #${c.id}` : "Cluster"} ${sw} ${anatName(e.bit)} <span class="muted" style="font-weight:400">· ${what}</span>`;
+    $("e-title").innerHTML = `${c.id ? `Finding #${c.id}` : "Finding"} ${sw} ${anatName(e.bit)} <span class="muted" style="font-weight:400">· ${what}</span>`;
     $("ext-v").textContent = e.ce.m >= 0 && !e.ce.locked ? `p ≥ ${fmtP(pLo(e.ce.code))}` : "—";
     $("ext-size").textContent = vox ? `${fmtMl(ml)} mL` : "empty";
     extSlider.disabled = e.ce.locked || e.ce.m < 0;
@@ -894,7 +894,7 @@ async function main() {
       const b = document.createElement("button");
       b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${md.bit + 1} ${short(md.anatomy)}`;
       b.classList.toggle("on", md.bit === e.bit);
-      b.title = `${md.bit + 1}: accept this cluster as ${md.anatomy}`;
+      b.title = `${md.bit + 1}: accept this finding as ${md.anatomy}`;
       b.onclick = () => { b.blur(); accept(md.bit); };
       cls.appendChild(b);
     }
@@ -905,7 +905,7 @@ async function main() {
       // a brush is on: say so loudly, and how to get out of it
       ? `<b>${brush === "paint" ? "PAINTING" : "ERASING"}</b> ${sw} ${anatName(e.bit)} · ${sphere ? "sphere" : "disc"} ·
          click or drag in a view to ${brush} · <kbd>${brush === "paint" ? "b" : "e"}</kbd> or <kbd>esc</kbd> stop ${brush === "paint" ? "painting" : "erasing"} · <kbd>⏎</kbd> accept`
-      : `<b>${c.id ? `CLUSTER #${c.id}` : "CLUSTER"}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${fmtMl(ml)} mL` : ""} ·
+      : `<b>${c.id ? `FINDING #${c.id}` : "FINDING"}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${fmtMl(ml)} mL` : ""} ·
          <span class="ants">dashes</span> = its extent · <kbd>⏎</kbd> accept · <kbd>r</kbd> reject · <kbd>1</kbd>–<kbd>4</kbd> class ·
          <kbd>esc</kbd> back${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
   };
@@ -918,7 +918,7 @@ async function main() {
   /** Close the editor before doing something else: refused (with a message) when it has changes. */
   const leaveEdit = (): boolean => {
     if (!edit) return true;
-    if (editChanged()) { toast("Accept, reject or go Back (esc) first: this cluster has changes"); return false; }
+    if (editChanged()) { toast("Accept, reject or go Back (esc) first: this finding has changes"); return false; }
     back();
     return true;
   };
@@ -967,10 +967,10 @@ async function main() {
   /** Decide the cluster being edited, then go on to the next unset one. */
   const decideEdit = (status: "accepted" | "rejected", bit: number) => {
     const e = edit;
-    if (!e) { toast("Open a cluster first (click it, or n for the next unset one)"); return; }
+    if (!e) { toast("Open a finding first (click it, or n for the next unset one)"); return; }
     endPaint();
     const vox = e.ce.voxels();
-    if (!vox.length) { toast("This cluster's extent is empty: paint it (b), or go Back (esc)"); return; }
+    if (!vox.length) { toast("This finding's extent is empty: paint it (b), or go Back (esc)"); return; }
     const pos = rowsOf(typeof tab === "number" ? tab : e.bit).findIndex((c) => c.key === e.c.key);
     e.ce.close();
     const d = rv.decide(e.c, vox, status, bit, { code: e.ce.code, edited: e.ce.edited, added: e.c.added, lifted: e.lifted });
@@ -1004,7 +1004,7 @@ async function main() {
       if (rows[j].status === "unset") { openCluster(rows[j]); return; }
     }
     const nextT = tabOrder[tabOrder.indexOf(tab) + 1];
-    toast(`Every ${anatName(tab)} cluster is decided — ] for ${tabName(nextT)}`);
+    toast(`Every ${anatName(tab)} finding is decided — ] for ${tabName(nextT)}`);
   };
   const stepCluster = (dir: 1 | -1) => {
     if (typeof tab !== "number") { toast("Open a model's tab first ( ] )"); return; }
@@ -1015,7 +1015,7 @@ async function main() {
   };
   const resetCluster = () => {
     const e = edit;
-    if (!e || !e.lifted) { toast("Only a decided cluster can be reset"); return; }
+    if (!e || !e.lifted) { toast("Only a decided finding can be reset"); return; }
     endPaint();
     e.ce.close();
     rv.reset(e.c, e.lifted);
@@ -1030,7 +1030,7 @@ async function main() {
     const s = st.snapIn(m, ijk, 3);
     if (!s) {
       st.log("no-signal", { ijk, model: models[m].model });
-      toast(`No ${anatName(bit)} model probability here — press b to paint a new ${anatName(bit)} cluster here`);
+      toast(`No ${anatName(bit)} model probability here — press b to paint a new ${anatName(bit)} finding here`);
       return;
     }
     if (!leaveEdit()) return;
@@ -1050,7 +1050,7 @@ async function main() {
   };
   /** b with nothing open: a new cluster painted from scratch, in this tab's class. */
   const openPaint = () => {
-    if (typeof tab !== "number") { toast("Open a model's tab first: painting adds a cluster to that class"); return false; }
+    if (typeof tab !== "number") { toast("Open a model's tab first: painting adds a finding to that class"); return false; }
     let at = lastClick;
     if (!at) {
       const [w, h] = cssWH("axial");
@@ -1098,8 +1098,8 @@ async function main() {
       if (edit.ce.undo()) {
         editStamp++;
         if (edit.ce.m >= 0 && !edit.ce.locked) extSlider.value = String(codeToSlider(edit.ce.code, TICKS, SLIDER_LO_P));
-        toast("undone (in this cluster)"); renderEdit(); fill3d(); drawAll();
-      } else toast("Nothing to undo in this cluster — esc goes back");
+        toast("undone (in this finding)"); renderEdit(); fill3d(); drawAll();
+      } else toast("Nothing to undo in this finding — esc goes back");
       return;
     }
     const lab = st.undoLast();
@@ -1143,7 +1143,7 @@ async function main() {
     ($("b-all-complete") as HTMLButtonElement).disabled = modelTabs.every((b) => complete[b] || rv.progress(b).unset > 0);
   };
   const setComplete = (bit: number, on: boolean) => {
-    if (on && rv.progress(bit).unset > 0) { toast(`${anatName(bit)} still has unset clusters`); return; }
+    if (on && rv.progress(bit).unset > 0) { toast(`${anatName(bit)} still has unset findings`); return; }
     complete[bit] = on; st.dirty.add(bit);
     st.log("complete", { anatomy: anatName(bit), value: on });
     markUnsaved(); renderPanel();
@@ -1155,9 +1155,9 @@ async function main() {
     if (typeof tab !== "number") return;
     const m = st.slotOf(tab), k = rv.unset(m).list.length;
     if (!k || !leaveEdit()) return;
-    if (!confirm(`Accept all ${k} unset ${anatName(tab)} cluster${k > 1 ? "s" : ""} as they are (at p ≥ ${fmtP(pLo(rv.thr[m]))})?`)) return;
+    if (!confirm(`Accept all ${k} unset ${anatName(tab)} finding${k > 1 ? "s" : ""} as they are (at p ≥ ${fmtP(pLo(rv.thr[m]))})?`)) return;
     rv.acceptAll(m);
-    toast(`${k} cluster${k > 1 ? "s" : ""} accepted — u undoes them all`);
+    toast(`${k} finding${k > 1 ? "s" : ""} accepted — u undoes them all`);
     afterDecision();
   };
   $("b-next-tab").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); stepTab(1); };
@@ -1195,15 +1195,15 @@ async function main() {
     const ijk = ijkAt(o, u, v);
     if (!st.inside(...ijk)) { el.style.display = "none"; return; }
     const i = st.index(...ijk), val = st.seg[i];
-    let what = '<span class="dim">not in a cluster</span>';
-    if (val & PREVIEW && edit) what = `<span class="lab">the cluster being edited</span>`;
+    let what = '<span class="dim">not in a finding</span>';
+    if (val & PREVIEW && edit) what = `<span class="lab">the finding being edited</span>`;
     else if (val & DECIDED) {
       const c = rv.clusterAt(i, -1);
       what = val & REJ ? `<span class="lab" style="color:#ff8a90">rejected${c ? ` #${c.id}` : ""}</span> <span class="dim">(false positive)</span>`
         : `<span class="lab" style="color:${hex(brighter(anatColor(c?.anatomy ?? 0)))}">${c ? `#${c.id} ` : ""}accepted ${c ? short(anatName(c.anatomy)) : ""}</span>`;
     } else if (val & CAND && typeof tab === "number") {
       const c = rv.clusterAt(i, slotNow());
-      what = `<span class="lab" style="color:${hex(brighter(anatColor(tab)))}">unset ${short(anatName(tab))} cluster</span>${c ? ` <span class="dim">${fmtMl(rv.ml(c))} mL — click to open</span>` : ""}`;
+      what = `<span class="lab" style="color:${hex(brighter(anatColor(tab)))}">unset ${short(anatName(tab))} finding</span>${c ? ` <span class="dim">${fmtMl(rv.ml(c))} mL — click to open</span>` : ""}`;
     }
     const probs = models.map((md, slot) => ({ md, code: st.sparse[slot].get(i) })).filter((x) => x.code > 0)
       .sort((a, b) => b.code - a.code)
@@ -1417,7 +1417,7 @@ async function main() {
       return;
     }
     if (rulerMode) { setRulerMode(false); return; }
-    if (edit) { if (editChanged()) toast("changes dropped (the cluster was not decided)"); back(); return; }
+    if (edit) { if (editChanged()) toast("changes dropped (the finding was not decided)"); back(); return; }
     if (max3d) { setMax3d(false); return; }
     if (maxView) setMax(null);
   };
@@ -1615,7 +1615,7 @@ async function main() {
     if (digit && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       const bit = +digit[1] - 1;
-      if (!edit) { toast(`Open a cluster first (n) — ${bit + 1} accepts it as ${anatName(bit)}`); return; }
+      if (!edit) { toast(`Open a finding first (n) — ${bit + 1} accepts it as ${anatName(bit)}`); return; }
       accept(bit);
       return;
     }
@@ -1643,7 +1643,7 @@ async function main() {
         break;
       }
       case "b": setBrush(brush === "paint" ? "none" : "paint"); break;
-      case "e": if (!edit) { toast("Open a cluster first: erase takes voxels out of it"); break; } setBrush(brush === "erase" ? "none" : "erase"); break;
+      case "e": if (!edit) { toast("Open a finding first: erase takes voxels out of it"); break; } setBrush(brush === "erase" ? "none" : "erase"); break;
       case "u": undo(); break;
       case "z": toggleWhole(); break;
       case "s": save(false); break;
@@ -1679,7 +1679,7 @@ async function main() {
   const save = async (next: boolean) => {
     if (saving) return;
     if (!canWrite) { toast(`view only: ${me.user} cannot save in ${cfg.db}`); return; }
-    if (edit && editChanged()) { toast("Accept, reject or go Back (esc) on the open cluster first"); return; }
+    if (edit && editChanged()) { toast("Accept, reject or go Back (esc) on the open finding first"); return; }
     if (edit) back();
     saving = true;
     const bits = [...st.dirty].sort();
