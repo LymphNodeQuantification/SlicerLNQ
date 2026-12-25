@@ -7,7 +7,7 @@
  * Opens cases in a named window ("lnq-annotate"), so the worklist can live on another monitor
  * and keep driving the same viewer window.
  */
-import { allWebAnnotations, type AnnotateConfig } from "./annotate/chronicle.ts";
+import { allWebAnnotations, type AnnotateConfig, applyReader } from "./annotate/chronicle.ts";
 import { authFetch, whoAmI } from "./annotate/auth.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -20,9 +20,23 @@ async function main() {
   const cfg = await (await authFetch("config.json", { cache: "no-store" })).json() as AnnotateConfig;
   if (cfg.dev) { $("dev").style.display = "inline"; $("dev").textContent = `DEV · ${cfg.db}`; }
   const me = await whoAmI();
+  // a reader with projects of their own sees (and opens) those; ?round=main shows the main round, view only
+  const q = new URLSearchParams(location.search);
+  const canWrite = applyReader(cfg, me.user, me.canWrite, q);
+  const round = q.get("round") ? `&round=${encodeURIComponent(q.get("round")!)}` : "";
+  if (cfg.study) {
+    const s = $("study");
+    s.style.display = "inline";
+    s.textContent = cfg.study + " ";
+    const a = document.createElement("a");
+    a.style.color = "#cfe0ff";
+    a.href = round ? "lnq-annotate-worklist.html" : "lnq-annotate-worklist.html?round=main";
+    a.textContent = round ? "· back to my reads" : "· show the main round";
+    s.append(a);
+  }
   const who = $("who");
   who.textContent = me.devServer ? `dev user ${me.user}` : me.name;
-  if (!me.canWrite) who.textContent += " · view only";
+  if (!canWrite) who.textContent += " · view only";
   if (!me.devServer) {
     const a = document.createElement("a"); a.href = `/auth/logout?next=${encodeURIComponent("/auth/")}`; a.textContent = "sign out";
     who.append(" · ", a);
@@ -76,7 +90,7 @@ async function main() {
       <td>${active ? `${Math.floor(active / 60)}m ${active % 60}s` : "—"}</td>
       <td class="muted">${last ? new Date(last).toLocaleString() : "—"}</td>`;
     tr.onclick = () => {
-      const w = globalThis.open(`lnq-annotate.html?case=${cid}`, "lnq-annotate");
+      const w = globalThis.open(`lnq-annotate.html?case=${cid}${round}`, "lnq-annotate");
       w?.focus();
     };
     rows.appendChild(tr);

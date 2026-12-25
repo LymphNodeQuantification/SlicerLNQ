@@ -122,5 +122,40 @@
    "model": "inguinal-v1",
    "bit": 3
   }
+ },
+ "readers": {
+  "pieper": {
+   "label": "NIH reader study \u00b7 pieper",
+   "projects": {
+    "axillary": {
+     "project_id": "project:aa41dbd3-3238-40af-9904-8bb917870042",
+     "predecessor": null,
+     "protocol_id": "protocol:1042d0bb-cdad-4c5d-9927-e15fe9755beb",
+     "model": "axillary-v1",
+     "bit": 0
+    },
+    "mediastinal": {
+     "project_id": "project:ef52eb9d-c3a6-406e-9077-0a79156524d4",
+     "predecessor": null,
+     "protocol_id": "protocol:f7dec291-72e8-4cf7-85fa-588195291d93",
+     "model": "mediastinal-v1",
+     "bit": 1
+    },
+    "abdominopelvic": {
+     "project_id": "project:58e304b5-943d-46fa-97e9-36993c1a249d",
+     "predecessor": null,
+     "protocol_id": "protocol:94a7bc14-7633-4a28-ae16-9565fc7742fc",
+     "model": "abdominopelvic-v1",
+     "bit": 2
+    },
+    "inguinal": {
+     "project_id": "project:df2e538b-8664-4aa0-bfe1-81f00d276019",
+     "predecessor": null,
+     "protocol_id": "protocol:ee20599b-ec5b-453c-adf4-d5693aa66fb3",
+     "model": "inguinal-v1",
+     "bit": 3
+    }
+   }
+  }
  }
 }

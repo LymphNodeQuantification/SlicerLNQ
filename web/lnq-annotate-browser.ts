@@ -28,7 +28,7 @@ import { halfToFloat } from "./annotate/half.ts";
 import { openCase, type PrefetchState, prefetchCase, pruneCache } from "./annotate/prep-client.ts";
 import { codeOf, codeToSlider, fmtP, pLo, SCALE, sliderToCode } from "./annotate/quant.ts";
 import { markupsJson, rejectedNrrd, segNrrd, sha256Hex } from "./annotate/writers.ts";
-import { type AnnotateConfig, getDoc, headAnnotation, putAnnotation, putBlob } from "./annotate/chronicle.ts";
+import { type AnnotateConfig, applyReader, getDoc, headAnnotation, putAnnotation, putBlob } from "./annotate/chronicle.ts";
 import { authFetch, authStats, whoAmI } from "./annotate/auth.ts";
 import { maskLoops } from "./annotate/contour.ts";
 import { addedCluster, type Cluster, ClusterEdit, type Lifted, Review, type ReviewDoc } from "./annotate/review.ts";
@@ -105,10 +105,14 @@ async function main() {
   // who saves is the signed-in user (production: lnq-auth; dev server: its fixed dev user)
   const me = await whoAmI();
   cfg.user = me.user;
-  const canWrite = me.canWrite;
+  // a reader with projects of their own saves there (?round=main: the main round, view only)
+  const canWrite = applyReader(cfg, me.user, me.canWrite, q);
+  const round = q.get("round") ? `&round=${encodeURIComponent(q.get("round")!)}` : "";
   const caseId = q.get("case") ?? cfg.cases[0];
   const base = `${cfg.payloadBase}/${caseId}`;
   if (cfg.dev) { $("dev").style.display = "inline"; $("dev").textContent = `DEV · ${cfg.db}`; }
+  if (cfg.study) { $("study").style.display = "inline"; $("study").textContent = cfg.study; }
+  if (round) ($("to-worklist") as HTMLAnchorElement).href = `./lnq-annotate-worklist.html?${round.slice(1)}`;
   showWho(me, canWrite);
   $("case-label").textContent = caseId;
   document.title = `LNQ Annotate · ${caseId}`;
@@ -1747,7 +1751,7 @@ async function main() {
       toast(saved.length ? `saved to ${cfg.db}: ${saved.join(", ")}` : "nothing changed since the last save");
       if (next) {
         const k = cfg.cases.indexOf(caseId);
-        location.href = `lnq-annotate.html?case=${cfg.cases[(k + 1) % cfg.cases.length]}`;
+        location.href = `lnq-annotate.html?case=${cfg.cases[(k + 1) % cfg.cases.length]}${round}`;
       }
     } catch (err) {
       $("save-state").textContent = "SAVE FAILED";

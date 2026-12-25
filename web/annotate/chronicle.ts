@@ -24,6 +24,23 @@ export interface AnnotateConfig {
   cases: string[];
   payloadBase: string;
   appVersion: string;
+  /** Readers with projects of their own (e.g. Steve's non-expert NIH reader study): a signed-in user
+   *  listed here saves into these projects, never into the main round's `projects`. */
+  readers?: Record<string, { label: string; projects: AnnotateConfig["projects"] }>;
+  /** Set by applyReader: what the page is showing, for the header. */
+  study?: string;
+}
+
+/** Point the page at the signed-in user's own reader-study projects, if the config lists any for
+ *  them. `?round=main` shows the main round's projects instead, VIEW ONLY: a reader study never
+ *  writes into another reader's chains. Returns whether this page may save. */
+export function applyReader(cfg: AnnotateConfig, user: string, canWrite: boolean, q: URLSearchParams): boolean {
+  const r = cfg.readers?.[user];
+  if (!r) return canWrite;
+  if (q.get("round") === "main") { cfg.study = "main round · view only"; return false; }
+  cfg.projects = r.projects;
+  cfg.study = r.label;
+  return canWrite;
 }
 
 const enc = encodeURIComponent;
