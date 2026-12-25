@@ -113,7 +113,7 @@ await size(1440, 900);
 await nav("/auth/login?next=/annotate/");
 await ev(`(() => { const f = document.querySelector('form'); f.user.value = 'idris'; f.password.value = ${JSON.stringify(password)}; f.requestSubmit(); })()`);
 await until("location.pathname.endsWith('lnq-annotate-worklist.html')");
-await ev("localStorage.removeItem('lnqa.fpMl')");                // the default flag size (50 mL)
+await ev("localStorage.removeItem('lnqa.sphere'); localStorage.removeItem('lnqa.outline')");   // the defaults
 
 // ── sign-in page (the production one has no Google button) ───────────────────────
 if (want("signin")) {
@@ -147,13 +147,12 @@ if (want("worklist")) {
   await nav("/annotate/lnq-annotate-worklist.html");
   await until("document.querySelectorAll('#rows tr.case').length > 0");
   await sleep(500);
-  const flagRow = "[...document.querySelectorAll('#rows tr.case')].find(r => r.querySelector('.flag'))";
   const progRow = "[...document.querySelectorAll('#rows tr.case')].find(r => r.querySelector('.pill.in_progress'))";
   await shot("worklist", {
     row: "document.querySelector('#rows tr.case:nth-child(3)')",
     pills: "document.querySelector('#rows tr.case:nth-child(3) td:nth-child(4)')",
     progress: `${progRow}?.querySelector('.pill.in_progress')`,
-    flag: `${flagRow}?.querySelector('.flag')`,
+    decided: `${progRow}?.querySelector('td:nth-child(5)')`,
     ml: "document.querySelector('#rows tr.case:nth-child(3) td:nth-child(3)')",
     nodes: "document.querySelector('#rows tr.case:nth-child(3) td:nth-child(5)')",
     guide: "document.getElementById('to-guide')", cheat: "document.getElementById('to-cheat')",
@@ -170,94 +169,108 @@ if (want("dev")) {
   await shot("dev", { dev: "document.getElementById('dev')" }, { x: 0, y: 0, w: 1100, h: 120 });
 }
 
-// ── the case screen ──────────────────────────────────────────────────────────────
-if (want("case") || want("panel")) {
+// ── the case screen: the CT tab ──────────────────────────────────────────────────
+const AB = 2, ING = 3;                              // abdominopelvic (23 clusters at p 0.5 in MED_LYMPH_061), inguinal
+const NODE = [349, 234, 108];                        // inside an 11.8 mL abdominopelvic cluster
+const ING_NODE = [375, 220, 78];                     // the biggest inguinal cluster
+/** The row key of the cluster containing voxel ijk in the current tab. */
+const keyAt = (ijk: number[]) => ev(`(() => { const L = __lnqa, i = L.st.index(...${JSON.stringify(ijk)}); const c = L.rv.clusterAt(i, L.st.slotOf(L.tab())); return c ? c.key : null; })()`);
+if (want("case")) {
   await size(1440, 900);
   await openCase();
-  // hover a node so the data probe shows what is under the mouse
-  const [hx, hy] = await pt("axial", [349, 234, 106]);
+  const [hx, hy] = await pt("axial", NODE);
   await mouse("mouseMoved", hx, hy); await sleep(400);
-  if (want("case")) {
-    await shot("case", {
-      title: "document.querySelector('header h1')", caseid: "document.getElementById('case-label')",
-      flags: "document.getElementById('flags')", worklist: "document.getElementById('to-worklist')",
-      guide: "document.getElementById('to-guide')", cheat: "document.getElementById('to-cheat')",
-      who: "document.getElementById('who')", status: "document.getElementById('status')",
-      axial: "document.getElementById('cell-axial')", coronal: "document.getElementById('cell-coronal')",
-      sagittal: "document.getElementById('cell-sagittal')", slicelabel: "document.getElementById('l-axial')",
-      probe: "document.getElementById('p-axial')", node: `[${hx}, ${hy}]`,
-      panel: "document.querySelector('aside')", nodebox: "document.getElementById('node-box')",
-      large: sec("fp-ml"), cands: sec("cand-slider"), footer: "document.querySelector('footer')",
-    });
-  }
-  if (want("panel")) {
-    await size(1440, 1760);                                         // tall enough for the whole panel
-    await sleep(600);
-    const a = await ev("(() => { const r = document.querySelector('aside').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()");
-    const caseBottom = await ev(`${sec("save")}.getBoundingClientRect().bottom`);
-    await shot("panel", {
-      nodebox: "document.getElementById('node-box')", removemode: "document.getElementById('b-remove-mode')",
-      large: sec("fp-ml"), fpml: "document.getElementById('fp-ml')", largelist: "document.getElementById('large')",
-      cands: sec("cand-slider"), candslider: "document.getElementById('cand-slider')", candlist: "document.getElementById('cands')",
-      candsize: "document.getElementById('cand-min').parentElement",
-      rulers: sec("ruler-body"), rulerbtn: "document.getElementById('b-ruler2')", rulerbtn1: "document.getElementById('b-ruler')",
-      segs: sec("anat-body"), display: sec("ly-model"), style: "document.getElementById('st-outline').parentElement", casebox: sec("save"),
-    }, { x: a[0], y: a[1], w: a[2], h: Math.min(a[3], caseBottom - a[1] + 10) });
-  }
-}
-
-// ── large outputs: keep or remove ────────────────────────────────────────────────
-if (want("large")) {
-  await size(1440, 900);
-  await openCase();
-  await ev("__lnqa.gotoLarge(0), 1"); await sleep(1500);
-  const rep = await ev("__lnqa.large()[0].rep");
-  await shot("large", {
-    flags: "document.getElementById('flags')", fpml: "document.getElementById('fp-ml')",
-    row: "document.querySelector('#large-body tr')", keep: "document.querySelector('#large-body button[data-keep]')",
-    remove: "document.querySelector('#large-body button[data-rm]')",
-    note: "document.querySelector('#ext-note .check')", bkeep: "document.getElementById('b-keep')",
-    bremove: "document.getElementById('b-remove')", nodeax: at("axial", rep), nodecor: at("coronal", rep),
-    banner: "document.getElementById('mode-banner')",
+  await shot("case", {
+    title: "document.querySelector('header h1')", caseid: "document.getElementById('case-label')",
+    progress: "document.getElementById('progress')", worklist: "document.getElementById('to-worklist')",
+    guide: "document.getElementById('to-guide')", cheat: "document.getElementById('to-cheat')",
+    who: "document.getElementById('who')", status: "document.getElementById('status')",
+    axial: "document.getElementById('cell-axial')", coronal: "document.getElementById('cell-coronal')",
+    sagittal: "document.getElementById('cell-sagittal')", view3d: "document.getElementById('cell-3d')",
+    slicelabel: "document.getElementById('l-axial')", probe: "document.getElementById('p-axial')",
+    tabs: "document.getElementById('tabs')", cttab: "document.querySelector('#tabs button.cur')",
+    pane: "document.getElementById('pane-ct')", start: "document.getElementById('b-start')",
+    footer: "document.querySelector('footer')",
   });
 }
 
-// ── adjust an existing node's extent ─────────────────────────────────────────────
-if (want("edit")) {
+// ── a model tab: threshold, the cluster list, outlines, 3D ───────────────────────
+if (want("tab")) {
   await size(1440, 900);
   await openCase();
-  const ijk = [349, 234, 108];
-  await ev(`__lnqa.clickIjk(${JSON.stringify(ijk)}), 1`); await sleep(500);
+  await ev(`__lnqa.setTab(${AB}), 1`); await sleep(600);
+  await ev(`__lnqa.sliceTo(${JSON.stringify(NODE)}), 1`); await sleep(500);
+  await mouse("mouseMoved", 1300, 880); await sleep(300);
+  const [nx, ny] = await pt("axial", NODE);
+  await shot("tab", {
+    tab: "document.querySelector('#tabs button.cur')", thr: "document.getElementById('thr')", thrv: "document.getElementById('thr-v')",
+    thrn: "document.getElementById('thr-n')", floor: "document.getElementById('floor')", sort: "document.getElementById('sort')",
+    list: "document.getElementById('clist')", row: "document.querySelector('#c-body tr')",
+    chip: "document.querySelector('#c-body tr td:nth-child(2)')", big: "document.querySelector('#c-body tr td.flag')",
+    acc: "document.querySelector('#c-body tr button[data-acc]')", rej: "document.querySelector('#c-body tr button[data-rej]')",
+    rest: "document.getElementById('b-accept-rest')", complete: "document.getElementById('b-complete')", next: "document.getElementById('b-next-tab')",
+    outline: `[${nx}, ${ny}]`, view3d: "document.getElementById('cell-3d')", title: "document.getElementById('m-title')",
+  });
+}
+
+// ── an open cluster: its extent (ants), the decision buttons ─────────────────────
+if (want("open")) {
+  await size(1440, 900);
+  await openCase();
+  await ev(`__lnqa.setTab(${AB}), 1`); await sleep(500);
+  await ev(`__lnqa.openKey(${JSON.stringify(await keyAt(NODE))}), 1`); await sleep(600);
   await key("z"); await sleep(900);
-  await ev("__lnqa.setExtent(0.2), 1"); await sleep(900);
-  await shot("edit", {
-    banner: "document.getElementById('mode-banner')", title: "document.getElementById('node-title')",
-    chips: "document.getElementById('node-anat')", extent: "document.getElementById('extent')",
-    extvalue: "document.getElementById('ext-value')", extsize: "document.getElementById('ext-size')",
-    note: "document.getElementById('ext-note')", paint: "document.getElementById('b-paint')",
-    erase: "document.getElementById('b-erase')", brush: "document.getElementById('brush')",
-    done: "document.getElementById('b-done')", cancel: "document.getElementById('b-cancel')",
-    keep: "document.getElementById('b-keep')", remove: "document.getElementById('b-remove')",
-    view3d: "document.getElementById('c3d')", nodeax: at("axial", ijk), nodecor: at("coronal", ijk),
-    nodesag: at("sagittal", ijk), zoom: "document.getElementById('zoom-toggle')",
+  await mouse("mouseMoved", 1300, 880); await sleep(300);
+  await shot("open", {
+    banner: "document.getElementById('mode-banner')", title: "document.getElementById('e-title')",
+    extent: "document.getElementById('extent')", extv: "document.getElementById('ext-v')", extsize: "document.getElementById('ext-size')",
+    note: "document.getElementById('e-note')", paint: "document.getElementById('b-paint')", erase: "document.getElementById('b-erase')",
+    shape: "document.getElementById('b-sphere')", brush: "document.getElementById('brush')",
+    accept: "document.getElementById('b-accept')", reject: "document.getElementById('b-reject')",
+    classes: "document.getElementById('e-class')", back: "document.getElementById('b-back')",
+    row: "document.querySelector('#c-body tr.cur')", nodeax: at("axial", NODE), nodecor: at("coronal", NODE), nodesag: at("sagittal", NODE),
+    view3d: "document.getElementById('cell-3d')", zoom: "document.getElementById('zoom-toggle')",
   });
-  await ev("__lnqa.cancel(), 1");
 }
 
-// ── rulers: measure a node, name it, the list ────────────────────────────────────
+// ── the list after a few decisions (panel close-up) ──────────────────────────────
+if (want("decided")) {
+  await size(1440, 900);
+  await openCase();
+  await ev(`__lnqa.setTab(${AB}), 1`); await sleep(500);
+  // accept the biggest, reject the next, move the third to inguinal, accept one more by its row button
+  await key("n"); await sleep(400); await key("Enter"); await sleep(500);
+  await key("r"); await sleep(500);
+  await key("4"); await sleep(500);
+  await key("Escape"); await sleep(300);
+  await ev(`(() => { const r = __lnqa.rows().find((x) => x.status === "unset"); return __lnqa.quickDecide(r.key, "accepted"); })()`); await sleep(500);
+  await ev("document.getElementById('clist').scrollTop = 0, 1");
+  const a = await ev("(() => { const t = document.getElementById('tabs').getBoundingClientRect(), l = document.getElementById('b-next-tab').getBoundingClientRect(); return [t.left, t.top, t.width, l.bottom - t.top]; })()");
+  await shot("decided", {
+    tabs: "document.getElementById('tabs')", tabcount: "document.querySelector('#tabs button.cur .tc')",
+    acc: "[...document.querySelectorAll('#c-body tr')].find((r) => r.querySelector('.st-acc'))",
+    rej: "[...document.querySelectorAll('#c-body tr')].find((r) => r.querySelector('.st-rej'))",
+    to: "[...document.querySelectorAll('#c-body tr')].find((r) => r.querySelector('.st-to'))",
+    unset: "[...document.querySelectorAll('#c-body tr')].find((r) => r.querySelector('.st-unset'))",
+    num: "document.querySelector('#c-body tr td:first-child')", thrn: "document.getElementById('thr-n')",
+    rest: "document.getElementById('b-accept-rest')", complete: "document.getElementById('b-complete')",
+  }, { x: a[0] - 6, y: a[1] - 6, w: a[2] + 12, h: a[3] + 14 });
+}
+
+// ── rulers: measure a cluster, name it, the list ─────────────────────────────────
 if (want("ruler")) {
   await size(1440, 900);
   await openCase();
-  const ijk = [349, 234, 108];
-  await ev(`__lnqa.clickIjk(${JSON.stringify(ijk)}), 1`); await sleep(500);
+  await ev(`__lnqa.setTab(${AB}), 1`); await sleep(500);
+  await ev(`__lnqa.openKey(${JSON.stringify(await keyAt(NODE))}), 1`); await sleep(500);
   await key("z"); await sleep(900);
   await key("Escape"); await sleep(400);                            // the zoom stays
-  // across the node on the slice shown (z centres the views on the node's box), through its middle, edge to edge
-  const r = await ev(`(() => { const st = __lnqa.st, k = __lnqa.sliceIndex(), [x0, y0, k0] = ${JSON.stringify(ijk)};
-    const b = st.bitAt(st.index(x0, y0, k0)), comp = st.component(b, st.index(x0, y0, k0)), m = 1 << b;
-    let n = 0, sy = 0; for (const i of comp) { const p = st.ijkOf(i); if (p[2] === k) { n++; sy += p[1]; } }
+  // across the cluster on the slice shown, through its middle, edge to edge
+  const r = await ev(`(() => { const L = __lnqa, st = L.st, k = L.sliceIndex(), [x0, y0, k0] = ${JSON.stringify(NODE)};
+    const c = L.rv.clusterAt(st.index(x0, y0, k0), st.slotOf(L.tab()));
+    let n = 0, sy = 0; for (const i of c.voxels) { const p = st.ijkOf(i); if (p[2] === k) { n++; sy += p[1]; } }
     const y = Math.round(sy / n); let lo = 1e9, hi = -1;
-    for (let x = 0; x < st.dims[0]; x++) if (st.seg[st.index(x, y, k)] & m) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+    for (let x = 0; x < st.dims[0]; x++) if (st.seg[st.index(x, y, k)] & 0x80) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
     return { y, k, lo, hi }; })()`) as { y: number; k: number; lo: number; hi: number };
   const [ax, ay] = await pt("axial", [r.lo - 0.5, r.y, r.k]);
   const [bx, by] = await pt("axial", [r.hi + 0.5, r.y, r.k]);
@@ -269,114 +282,96 @@ if (want("ruler")) {
   await ev("document.querySelector('#ruler-body button[data-ren]').click(), 1"); await sleep(200);
   await send("Input.insertText", { text: "short axis" });
   await key("Enter"); await sleep(300);
+  await ev("document.getElementById('sec-rulers').scrollIntoView({ block: 'center' }), 1"); await sleep(300);
   await mouse("mouseMoved", bx, by); await sleep(400);              // hover its end: the grab handle
   await shot("ruler", {
     line: `[${(ax + bx) / 2}, ${(ay + by) / 2}]`, end2: `[${bx}, ${by}]`, label: `[${bx + 60}, ${by - 16}]`,
     row: "document.querySelector('#ruler-body tr')", rename: "document.querySelector('#ruler-body button[data-ren]')",
-    del: "document.querySelector('#ruler-body button[data-del]')", btn: "document.getElementById('b-ruler2')",
+    del: "document.querySelector('#ruler-body button[data-del]')", btn: "document.getElementById('b-ruler')",
     list: "document.getElementById('rulers')", count: "document.getElementById('ruler-count')",
   });
 }
 
-// ── hunting for missed nodes: candidates + residual heat ────────────────────────
-if (want("candidates") || want("add")) {
+// ── a cluster added from a click on probability below the threshold ──────────────
+if (want("added")) {
   await size(1440, 900);
   await openCase();
-  const k = await ev("__lnqa.candidates().findIndex(c => !c.overlap && c.ml > 1.5)");
-  const cd = await ev(`__lnqa.candidates()[${k}]`);
-  if (want("candidates")) {
-    // visit the candidate and back out (esc): the views stay there, framed on it by z
-    await ev(`__lnqa.gotoCandidate(${k}), 1`); await sleep(500);
-    await ev("__lnqa.cancel(), 1"); await sleep(200);
-    await key("z"); await sleep(700);
-    await key("h"); await sleep(800);
-    await ev(`(() => { const t = document.getElementById('cands'); const r = document.querySelectorAll('#cand-body tr')[${k}]; t.scrollTop = Math.max(0, r.offsetTop - 60); })()`);
-    await sleep(300);
-    await shot("candidates", {
-      slider: "document.getElementById('cand-slider')", thr: "document.getElementById('cand-thr')",
-      count: "document.getElementById('cand-count')", size: "document.getElementById('cand-min').parentElement",
-      list: "document.getElementById('cands')", row: `document.querySelectorAll('#cand-body tr')[${k}]`,
-      heatbox: "document.getElementById('ly-heat').closest('tr')", heat: at("axial", cd.peakIjk), heatcor: at("coronal", cd.peakIjk),
-      nkey: "[...document.querySelectorAll('#cands')].map(c => c.closest('section').querySelector('.readout .muted'))[0]",
-    });
-    await key("h");
-  }
-  if (want("add")) {
-    await ev(`__lnqa.gotoCandidate(${k}), 1`); await sleep(600);
+  await ev(`__lnqa.setTab(${AB}), 1`); await sleep(500);
+  // a spot below the threshold, outside every cluster, whose added cluster is node-sized
+  const spot = await ev(`(() => { const L = __lnqa, st = L.st, m = st.slotOf(L.tab()), sp = st.sparse[m], thr = L.rv.thr[m];
+    let tries = 0;
+    for (let k = 0; k < sp.n && tries < 300; k += 13) {
+      const i = sp.idx[k], q = sp.code[k];
+      if (q >= thr - 2000 || q < thr - 8000 || (st.seg[i] & 0xdf)) continue;
+      tries++;
+      const s = st.snapIn(m, st.ijkOf(i), 3); if (!s) continue;
+      const g = st.growUnbounded(m, s.seed, Math.max(1, s.code - 4096)), ml = g.count * st.voxelMl;
+      if (ml > 0.3 && ml < 6) return s.seed;
+    }
+    return null; })()`);
+  if (spot) {
+    await ev(`__lnqa.sliceTo(${JSON.stringify(spot)}), 1`); await sleep(300);
+    const [sx, sy] = await pt("axial", spot);
+    await mouse("mouseMoved", sx, sy); await mouse("mousePressed", sx, sy, { button: "left", buttons: 1, clickCount: 1 });
+    await mouse("mouseReleased", sx, sy, { button: "left", clickCount: 1 }); await sleep(900);
     await key("z"); await sleep(900);
-    await shot("add", {
-      banner: "document.getElementById('mode-banner')", title: "document.getElementById('node-title')",
-      chips: "document.getElementById('node-anat')", extent: "document.getElementById('extent')",
-      extvalue: "document.getElementById('ext-value')", extsize: "document.getElementById('ext-size')",
-      note: "document.getElementById('ext-note')", done: "document.getElementById('b-done')",
-      cancel: "document.getElementById('b-cancel')", row: "document.querySelector('#cand-body tr.cur')",
-      nodeax: at("axial", cd.peakIjk), nodecor: at("coronal", cd.peakIjk), view3d: "document.getElementById('c3d')",
+    await mouse("mouseMoved", 1300, 880); await sleep(300);
+    await shot("added", {
+      banner: "document.getElementById('mode-banner')", title: "document.getElementById('e-title')",
+      extent: "document.getElementById('extent')", extv: "document.getElementById('ext-v')", extsize: "document.getElementById('ext-size')",
+      accept: "document.getElementById('b-accept')", back: "document.getElementById('b-back')",
+      nodeax: at("axial", spot), nodecor: at("coronal", spot),
     });
-    await ev("__lnqa.cancel(), 1");
-  }
+  } else console.warn("added: no probability below the threshold found");
 }
 
-// ── remove mode ──────────────────────────────────────────────────────────────────
-if (want("remove")) {
-  await size(1440, 900);
-  await openCase();
-  const ijk = [349, 234, 108];
-  await ev(`__lnqa.sliceTo(${JSON.stringify(ijk)}), 1`); await sleep(300);
-  await key("z"); await sleep(700);
-  await key("r"); await sleep(400);
-  const [x, y] = await pt("axial", ijk);
-  await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y, { button: "left", clickCount: 1 });
-  await mouse("mouseReleased", x, y, { button: "left", clickCount: 1 }); await sleep(300);
-  await mouse("mouseMoved", 1300, 160); await sleep(300);           // off the views: no hover readout
-  await shot("remove", {
-    banner: "document.getElementById('mode-banner')", removed: at("axial", ijk), removedcor: at("coronal", ijk),
-    toast: "document.getElementById('toast')", undo: "document.getElementById('undo')",
-    modebtn: "document.getElementById('b-remove-mode')", rejlayer: "document.getElementById('ly-rejected').closest('tr')",
-    state: "document.getElementById('save-state')",
-  });
-  await key("u"); await key("Escape");
-}
-
-// ── paint / erase ────────────────────────────────────────────────────────────────
+// ── paint / erase, with the sphere brush ─────────────────────────────────────────
 if (want("paint")) {
   await size(1440, 900);
   await openCase();
-  const ijk = [375, 220, 78];                       // an inguinal node
-  await ev(`__lnqa.clickIjk(${JSON.stringify(ijk)}), 1`); await sleep(500);
+  await ev(`__lnqa.setTab(${ING}), 1`); await sleep(500);
+  await ev(`__lnqa.openKey(${JSON.stringify(await keyAt(ING_NODE))}), 1`); await sleep(600);
   await key("z"); await sleep(900);
+  await ev("__lnqa.setSphere(true), 1");
   await key("b"); await sleep(300);
-  const [x, y] = await pt("axial", ijk);
+  const [x, y] = await pt("axial", ING_NODE);
   // one short stroke beside the node, then hover so the brush footprint shows
   await mouse("mouseMoved", x + 22, y - 4);
-  await mouse("mousePressed", x + 22, y - 4, { button: "left", clickCount: 1 });
+  await mouse("mousePressed", x + 22, y - 4, { button: "left", buttons: 1, clickCount: 1 });
   for (let i = 1; i <= 8; i++) await mouse("mouseMoved", x + 22 + i * 3, y - 4 + i, { button: "left", buttons: 1 });
   await mouse("mouseReleased", x + 46, y + 4, { button: "left", clickCount: 1 }); await sleep(400);
   await mouse("mouseMoved", x + 70, y + 26); await sleep(400);
   await shot("paint", {
     banner: "document.getElementById('mode-banner')", paint: "document.getElementById('b-paint')",
-    erase: "document.getElementById('b-erase')", brush: "document.getElementById('brush')",
-    brushv: "document.getElementById('brush-v')", note: "document.getElementById('ext-note')",
-    cursor: `[${x + 70}, ${y + 26}]`, stroke: `[${x + 34}, ${y}]`, chips: "document.getElementById('node-anat')",
-    cancel: "document.getElementById('b-cancel')",
+    erase: "document.getElementById('b-erase')", shape: "document.getElementById('b-sphere')", brush: "document.getElementById('brush')",
+    brushv: "document.getElementById('brush-v')", note: "document.getElementById('e-note')",
+    cursor: `[${x + 70}, ${y + 26}]`, stroke: `[${x + 34}, ${y}]`, accept: "document.getElementById('b-accept')",
   });
-  await key("Escape");
+  await ev("__lnqa.setSphere(false), 1");
+  await key("Escape"); await key("Escape");
 }
 
-// ── finishing a case: complete + save (side-panel close-up) ─────────────────────
+// ── finishing a case: the Finish tab, display options, save (side-panel close-up) ──
 if (want("finish")) {
-  await size(1440, 1760);                                           // the whole panel on screen, the Case section included
+  await size(1440, 1500);                                           // the whole panel on screen, the Case section included
   await openCase();
-  await ev("__lnqa.keepLarge(0), 1"); await sleep(400);
-  await ev(`(() => { const c = document.querySelector("#anat-body input[data-complete='3']"); c.click(); return 1; })()`);
+  for (const b of [0, 1, 2, 3]) { await ev(`__lnqa.setTab(${b}), 1`); await sleep(300); if (b !== AB) { await ev("document.getElementById('b-accept-rest').click(), 1"); await sleep(400); } }
+  await ev(`__lnqa.setTab(${ING}), 1`); await sleep(300);
+  await ev("document.getElementById('b-complete').click(), 1"); await sleep(300);
+  await ev(`__lnqa.setTab("finish"), 1`); await sleep(500);
   await ev(`document.getElementById('notes').value = 'L inguinal node: soft-tissue window helps', 1`);
   await sleep(400);
-  const a = await ev(`(() => { const s = ${sec("anat-body")}.getBoundingClientRect(), e = ${sec("save")}.getBoundingClientRect(); return [s.left, s.top, s.width, e.bottom - s.top]; })()`);
+  const a = await ev(`(() => { const s = document.getElementById('tabs').getBoundingClientRect(), e = ${sec("save")}.getBoundingClientRect(); return [s.left, s.top, s.width, e.bottom - s.top]; })()`);
   await shot("finish", {
-    show: "document.querySelector('#anat-body input[data-vis]')", ml: "document.querySelector('#anat-body tr td:nth-child(3)')",
-    clear: "document.querySelector('#anat-body button[data-clear]')", complete: "document.querySelector(\"#anat-body input[data-complete='3']\")",
-    completecol: "document.querySelector('#anat-body tr td:nth-child(5)')", all: "document.getElementById('all-complete').parentElement",
-    layers: "document.querySelector('table.layers')", fill: "document.getElementById('fill')",
+    tabs: "document.getElementById('tabs')", finishtab: "document.querySelector('#tabs button.cur')",
+    summary: "document.getElementById('summary')", unset: "document.querySelector('#sum-body .warn')",
+    mark: "document.querySelector('#sum-body button[data-c]')", done: "document.querySelector('#sum-body .st-acc')",
+    all: "document.getElementById('b-all-complete')",
+    style: "document.getElementById('st-outline').parentElement", fill: "document.getElementById('fill')",
+    rej: "document.getElementById('show-rej').parentElement", others: "document.getElementById('show-others').parentElement",
+    bone: "document.getElementById('bone').parentElement",
     zoom: "document.getElementById('zoom-toggle')", wl: "document.getElementById('wl-preset')", link: "document.getElementById('link-zoom').parentElement",
+    rulers: sec("ruler-body"),
     notes: "document.getElementById('notes')", state: "document.getElementById('save-state')",
     save: "document.getElementById('save')", next: "document.getElementById('save-next')", undo: "document.getElementById('undo')",
   }, { x: a[0] - 4, y: a[1] - 6, w: a[2] + 8, h: a[3] + 14 });

@@ -23,13 +23,12 @@
     <li><a href="#signin">Signing in</a></li>
     <li><a href="#worklist">The worklist</a></li>
     <li><a href="#screen">The case screen</a></li>
-    <li><a href="#panel">The side panel</a></li>
-    <li><a href="#workflow">Reviewing a case, step by step</a></li>
-    <li><a href="#large">Step 1 · Large outputs</a></li>
-    <li><a href="#review">Step 2 · Fix each node</a>
-      <ul><li><a href="#remove">Removing false positives</a></li><li><a href="#paint">Painting and erasing</a></li></ul></li>
-    <li><a href="#hunt">Step 3 · Find missed nodes</a></li>
-    <li><a href="#finish">Step 4 · Complete and save</a></li>
+    <li><a href="#ct">Step 1 · Read the CT</a></li>
+    <li><a href="#tab">Step 2 · A model's tab</a></li>
+    <li><a href="#decide">Step 3 · Decide each cluster</a></li>
+    <li><a href="#adjust">Adjusting a cluster</a></li>
+    <li><a href="#missed">Missed nodes</a></li>
+    <li><a href="#finish">Step 4 · Finish and save</a></li>
     <li><a href="#viewing">Viewing tips</a></li>
     <li><a href="#measure">Measuring with the ruler</a></li>
     <li><a href="#saving">Saving, undo and sign-in</a></li>
@@ -39,23 +38,26 @@
 
 <main>
 <h1>LNQ Annotate · user guide</h1>
-<p class="lede">How to review and correct the LNQ lymph-node segmentations, case by case. Keep the
+<p class="lede">How to review the LNQ lymph-node models' output, case by case. Keep the
 <a href="cheatsheet.html" target="lnq-cheatsheet">cheat sheet</a> open in another tab (press <kbd>?</kbd> in the app) for the keys.</p>
 
 <h2 id="about">1 · What you are doing</h2>
-<p>Each CT in the worklist has already been segmented by four LNQ models, one per lymph-node group:</p>
+<p>Four LNQ models have looked at every CT in the worklist, one per lymph-node group:</p>
 <p><span class="sw ax"></span> axillary &nbsp; <span class="sw med"></span> mediastinal &nbsp; <span class="sw abd"></span> abdominopelvic &nbsp; <span class="sw ing"></span> inguinal</p>
-<p>A case opens showing every node the models found (their output at probability ≥ 0.5). Your job is to make each
-anatomy's segmentation <b>correct</b>:</p>
+<p>Each model gives a probability at every voxel. Above a threshold, its probability forms <b>clusters</b>: connected
+regions, usually one node, sometimes several confluent nodes that touch (they come as one cluster, and that is fine).
+For each model, in its own tab, you go down the list of its clusters and decide each one:</p>
 <ul>
-  <li><b>Fix the extent</b> of nodes that are too big or too small.</li>
-  <li><b>Remove false positives</b>: things that are not lymph nodes (vessels, bowel, muscle…).</li>
-  <li><b>Add nodes the models missed.</b> The app helps you find them with the model's own low-probability signal.</li>
-  <li><b>Mark an anatomy complete</b> once every node of that anatomy in the scan is right.</li>
+  <li><b>Accept</b> it: it is a lymph node (or nodes) of this group.</li>
+  <li><b>Reject</b> it: it is not a lymph node (a vessel, bowel, muscle, bone…): a false positive.</li>
+  <li><b>Accept it as another group</b> when the model gave it the wrong one (an inguinal node found by the axillary model, say).</li>
 </ul>
+<p>This round is mostly sorting, a few minutes per case: true versus false positives, with the threshold set so each
+cluster's extent is about right. Edit a cluster's shape by hand only when it is badly off.</p>
 <div class="note">
-  <p><b>Only anatomies marked complete become training labels.</b> Everything else you save is kept as work in
-  progress, so you can stop part-way through a case and come back to it.</p>
+  <p><b>Nothing is in the label until you accept it.</b> An anatomy is <b>complete</b> when none of its clusters is
+  left unset; only complete anatomies become training labels. Everything you save before that is kept as work in
+  progress, so you can stop part-way through a case and come back.</p>
 </div>
 <p>There are two copies of the app with the same cases:</p>
 <ul>
@@ -102,244 +104,214 @@ after 72 hours; if it has expired, ask for a new one.</p>
   <div class="frame"><img src="shots/worklist.webp" alt="The worklist: one row per case" width="1440" height="560"></div>
   <ol class="callouts">
     <li data-t="row" data-at="300,515" data-label="Click a case">Opens the case in its own window. Keep the worklist on one screen and the case on another; every case you open replaces the one in that window.</li>
-    <li data-t="ml" data-at="445,450" data-label="Model output">How much each model segmented (mL), in anatomy colours.</li>
-    <li data-t="pills progress" data-at="820,120" data-label="Status per anatomy">Each anatomy is <b>todo</b>, <b>in progress</b> (saved, not complete) or <b>complete</b>, with its saved version.</li>
-    <li data-t="flag" data-at="245,440" data-label="Large outputs">Big model outputs nobody has checked yet. See <a href="#large">Step 1</a>.</li>
-    <li data-t="nodes" data-at="1070,430" data-label="Your changes">What you've added, adjusted and removed in that case.</li>
-    <li data-t="guide cheat" data-at="1020,75" data-label="Help">This guide and the cheat sheet, each in its own tab.</li>
+    <li data-t="ml" data-at="445,450" data-label="Model output">How much each model found at p ≥ 0.5 (mL), in the groups' colours: a rough idea of how busy a case is.</li>
+    <li data-t="pills progress" data-at="700,470" data-label="Status per anatomy">Each anatomy is <b>todo</b>, <b>N unset</b> (saved, not finished) or <b>complete</b>, with its saved version.</li>
+    <li data-t="decided" data-at="1120,430" data-label="Clusters decided">How many clusters you accepted and rejected in that case, and how many are left.</li>
+    <li data-t="guide cheat" data-at="1000,90" data-label="Help">This guide and the cheat sheet, each in its own tab.</li>
     <li data-t="status" data-at="1290,110" data-label="Progress">Cases, saved anatomies and how many are complete, and which database (lnq = production).</li>
   </ol>
 </figure>
 
 <h2 id="screen">4 · The case screen</h2>
+<p>A case opens on the <b>CT</b> tab: just the scan, no overlays.</p>
 <figure class="shot" data-shot="case">
-  <div class="frame"><img src="shots/case.webp" alt="A case open: three views on the left, the side panel on the right" width="1440" height="900"></div>
+  <div class="frame"><img src="shots/case.webp" alt="A case open on the CT tab: the axial view, coronal, sagittal and 3D, and the side panel" width="1440" height="900"></div>
   <ol class="callouts">
-    <li data-t="caseid" data-at="150,108" data-label="Case">The case you are in.</li>
-    <li data-t="flags" data-at="380,160" data-label="Large outputs to check">Click it to jump to the next one (see <a href="#large">Step 1</a>).</li>
-    <li data-t="worklist guide cheat" data-at="575,92" data-label="Worklist · help">Back to the worklist; this guide; the cheat sheet (<kbd>?</kbd>).</li>
-    <li data-t="who" data-at="1000,19" data-label="You">Who is signed in, and <b>sign out</b>. "view only" here means you can't save.</li>
-    <li data-t="status" data-at="1185,19" data-label="Status">Loading progress; errors show here in red.</li>
+    <li data-t="caseid" data-at="170,120" data-label="Case">The case you are in.</li>
+    <li data-t="progress" data-at="330,175" data-label="Progress">Clusters decided and still unset, over all four models.</li>
+    <li data-t="worklist guide cheat" data-at="520,120" data-label="Worklist · help">Back to the worklist; this guide; the cheat sheet (<kbd>?</kbd>).</li>
+    <li data-t="who" data-at="560,230" data-label="You">Who is signed in, and <b>sign out</b>. "view only" here means you can't save.</li>
+    <li data-t="status" data-at="1020,120" data-label="Status">Loading progress; errors show here in red.</li>
+    <li data-t="tabs" data-at="985,175" data-label="Tabs">CT, one per model with its decided/total count, and Finish.</li>
+    <li data-t="pane start" data-at="985,290" data-label="This tab">What to do here, and <b>Start</b>: the first model's tab.</li>
+    <li data-t="axial" data-at="120,300" data-label="Axial (main view)" data-style="tag">Step through it slice by slice with <kbd>↑</kbd> <kbd>↓</kbd>.</li>
+    <li data-t="coronal" data-at="780,290" data-label="Coronal" data-style="tag">Coronal and sagittal follow wherever you click. <b>Double-click</b> any view to enlarge it; again to go back.</li>
+    <li data-t="sagittal" data-at="780,570" data-label="Sagittal" data-style="tag">Hold <kbd>shift</kbd> and move the mouse (no button) to move the other views to the spot under it.</li>
+    <li data-t="view3d" data-at="780,850" data-label="3D" data-style="tag">The bones, and in a model's tab its clusters. Drag to rotate.</li>
     <li data-t="slicelabel" data-at="190,62" data-label="Slice">The slice you are on, out of how many.</li>
-    <li data-t="axial" data-at="120,250" data-label="Axial (main view)" data-style="tag">The main view. Step through it slice by slice with <kbd>↑</kbd> <kbd>↓</kbd>.</li>
-    <li data-t="coronal" data-at="1040,405" data-label="Coronal" data-style="tag">Coronal and sagittal views follow wherever you click. <b>Double-click</b> any view to enlarge it; again to go back.</li>
-    <li data-t="sagittal" data-at="1040,830" data-label="Sagittal" data-style="tag">The arrow keys and wheel step whichever view the mouse is over. Hold <kbd>shift</kbd> and move the mouse (no button) to move the other views to the spot under it.</li>
-    <li data-t="node" data-at="560,300" data-label="A node (colour = anatomy)">Each node is outlined and filled in its anatomy's colour.</li>
-    <li data-t="probe" data-at="430,760" data-label="Under the mouse">What is under the mouse: voxel, HU, which segmentation (model or added by you) and each model's probability there.</li>
-    <li data-t="nodebox" data-at="1092,92">The <b>Node</b> box: tips while you look around; the node editor once you click a node.</li>
-    <li data-t="large" data-at="1092,470">Large outputs to keep or remove.</li>
-    <li data-t="cands" data-at="1092,600">Candidates: places the models may have missed.</li>
-    <li data-t="footer" data-at="1420,878">A reminder of the main keys.</li>
-  </ol>
-</figure>
-<p><b>Colours:</b> each anatomy has its colour (<span class="sw ax"></span><span class="sw med"></span><span class="sw abd"></span><span class="sw ing"></span>).
-A brighter shade means a node you added or changed. <span class="sw rej"></span> Red marks a removed false positive.
-A white outline is the node you are editing. While you set a node's extent, <b>crawling black-and-white dashes</b>
-(marching ants) show the extent the slider gives, and the node's colour still shows it as it was.
-The optional <span class="sw heat"></span> heat layer shows model probability that isn't in any segmentation yet.
-<kbd>o</kbd> switches every node between <b>fill</b> and <b>outline only</b>.</p>
-
-<h2 id="panel">5 · The side panel</h2>
-<p>The panel scrolls if your screen is shorter than this.</p>
-<figure class="shot side" data-shot="panel" data-margin="0 0 250 0" data-fs="15">
-  <div class="frame"><img src="shots/panel.webp" alt="The side panel, top to bottom" width="340" height="1447"></div>
-  <ol class="callouts">
-    <li data-t="nodebox" data-at="470,150" data-label="Node">Tips, or the editor for the node you clicked (<a href="#review">Step 2</a>).</li>
-    <li data-t="removemode" data-at="470,300" data-label="Remove mode r">Click nodes to remove them as false positives (<a href="#remove">Removing</a>).</li>
-    <li data-t="large" data-at="470,410" data-label="Large outputs">Nodes at or above the flag size, each to keep or remove (<a href="#large">Step 1</a>).</li>
-    <li data-t="candslider" data-at="470,520" data-label="Candidate threshold">How faint a model signal to list as a candidate.</li>
-    <li data-t="candlist" data-at="470,690" data-label="Candidates">Possible missed or under-segmented nodes; <kbd>n</kbd>/<kbd>p</kbd> step through them (<a href="#hunt">Step 3</a>).</li>
-    <li data-t="rulers" data-at="470,860" data-label="Rulers c">Your measurements: go to, rename, delete (<a href="#measure">Measuring</a>).</li>
-    <li data-t="segs" data-at="470,1020" data-label="Segmentations">Per anatomy: show/hide, volume, clear, and the <b>complete</b> box (<a href="#finish">Step 4</a>).</li>
-    <li data-t="style" data-at="470,1210" data-label="Display">Overlay layers, <b>fill or outline</b> (<kbd>o</kbd>), fill opacity, zoom and window preset (<a href="#viewing">Viewing tips</a>).</li>
-    <li data-t="casebox" data-at="470,1380" data-label="Case">Notes, Save, Save &amp; next, Undo.</li>
+    <li data-t="probe" data-at="330,800" data-label="Under the mouse">The voxel, its HU, and each model's probability there.</li>
+    <li data-t="footer" data-at="1300,850">A reminder of the main keys.</li>
   </ol>
 </figure>
 
-<h2 id="workflow">6 · Reviewing a case, step by step</h2>
-<p>A suggested order for each case. You can save at any point and come back.</p>
-<ol class="steps">
-  <li><b>Large outputs first</b>: keep the real ones, remove the rest. <a href="#large">Details</a></li>
-  <li><b>Step through the scan</b> with <kbd>↑</kbd> <kbd>↓</kbd> and fix each node you pass: adjust its extent, remove it, or paint/erase. <a href="#review">Details</a></li>
-  <li><b>Find missed nodes</b>: click an unlabeled node, or work down the candidates list. <a href="#hunt">Details</a></li>
-  <li><b>Mark each finished anatomy complete</b>, add a note if useful, and <b>Save &amp; next</b>. <a href="#finish">Details</a></li>
-</ol>
-<p>Hiding the overlays now and then (<kbd>space</kbd>) helps you judge a node's edge against the CT itself.</p>
+<h2 id="ct">5 · Step 1 · Read the CT</h2>
+<p>Scroll through the scan first, the way you would read it, before any model output is drawn: <kbd>↑</kbd> <kbd>↓</kbd>
+(<kbd>PgUp</kbd> <kbd>PgDn</kbd> jump 10), or the mouse wheel over any view. Change the window with the preset menu
+under Display (CT-Abdomen by default). When you are ready, press <b>Start</b> or <kbd>]</kbd> for the first model's tab.
+<kbd>[</kbd> and <kbd>]</kbd> move between tabs at any time; nothing locks.</p>
 
-<h2 id="large">7 · Step 1 · Large outputs: keep or remove</h2>
-<p>Very big model outputs are often false positives (bowel, vessels, muscle), but some are real bulky nodal masses.
-Every output at or above the flag size (50 mL unless you change it) is listed until you decide.</p>
-<ol class="steps">
-  <li>Click the orange <b>⚠ large output</b> text in the header, or a row in <b>Large outputs</b>. The views zoom to that node and the node editor opens.</li>
-  <li>Look at it in all three views (and in 3D).</li>
-  <li>If it is real, press <b>Keep: true positive</b> (<kbd>k</kbd>). If only part of it is real, fix it first (extent, erase, or remove the false part), then keep it.</li>
-  <li>If it is not a node, press <b>Remove node</b>, or <b>remove</b> in the list.</li>
-</ol>
-<figure class="shot" data-shot="large">
-  <div class="frame"><img src="shots/large.webp" alt="A 73 mL output framed in the views, with Keep and Remove in the node editor" width="1440" height="900"></div>
-  <ol class="callouts">
-    <li data-t="flags" data-at="420,95" data-label="Click: next large output">The header lists what is still unchecked.</li>
-    <li data-t="nodeax" data-at="170,330" data-label="The flagged node">Framed in every view.</li>
-    <li data-t="note" data-at="975,150" data-label="Why it's listed">Its size versus the flag size.</li>
-    <li data-t="bkeep bremove" data-at="960,400" data-label="Keep (k) or Remove node">Your decision. <kbd>k</kbd> again takes a keep back.</li>
-    <li data-t="keep remove" data-at="960,745" data-label="Or decide in the list">The same choice from the list. A removed one gets a <b>restore</b> button.</li>
-    <li data-t="fpml" data-at="960,640" data-label="Flag size">Lists outputs at least this big. Your browser remembers it.</li>
-    <li data-t="banner" data-at="320,765" data-label="What mode you're in">The banner always shows the current mode and its keys.</li>
-  </ol>
-</figure>
-<div class="note"><p>If you mark an anatomy complete while some of its large outputs are undecided, the app asks you to confirm.
-The goal is that every voxel in a complete label is a real node.</p></div>
-
-<h2 id="review">8 · Step 2 · Fix each node</h2>
-<p>Step through the axial slices with <kbd>↑</kbd> <kbd>↓</kbd> (<kbd>PgUp</kbd> <kbd>PgDn</kbd> jump 10). For each node you pass:</p>
+<h2 id="tab">6 · Step 2 · A model's tab</h2>
+<p>Each model's tab shows that model's clusters, and only those:</p>
 <ul>
-  <li><b>Correct</b>: leave it.</li>
-  <li><b>Wrong size</b>: click it and drag the <b>extent</b> slider.</li>
-  <li><b>Not a node</b>: remove it (<a href="#remove">below</a>).</li>
-  <li><b>Wrong anatomy</b>: click it and press <kbd>1</kbd>–<kbd>4</kbd> (axillary, mediastinal, abdominopelvic, inguinal).</li>
+  <li>In the views, each <b>unset</b> cluster is <b>outlined</b> in the model's colour. Accepted ones are <b>filled</b>
+    in it; rejected ones are faint red.</li>
+  <li>In 3D, over the bones: unset clusters translucent, accepted ones solid. You see their sizes and where they are at a glance.</li>
+  <li>The <b>list</b> has one row per cluster, largest first, with its volume and decision.</li>
 </ul>
-<h3>Adjusting a node's extent</h3>
-<ol class="steps">
-  <li><b>Click the node.</b> The node editor opens (<b>ADJUSTING NODE</b>) and the other views jump to it. <kbd>z</kbd> zooms in on it.</li>
-  <li><b>Drag the extent slider</b> until the <b>crawling dashes</b> match the node. The dashes are the new extent; the
-    colour still shows the node as it was (faded where the new extent drops it, lighter where it adds).
-    Left (lower p) makes it bigger, right (higher p) smaller. It grows along the model's own probability, so it follows the node's shape.</li>
-  <li><b>Done</b> (<kbd>⏎</kbd> Enter) applies it. <b>Cancel</b> (<kbd>esc</kbd>) puts the node back as it was.</li>
-</ol>
-<figure class="shot" data-shot="edit">
-  <div class="frame"><img src="shots/edit.webp" alt="Adjusting a node: marching-ants outline of the new extent in the views, extent slider in the panel" width="1440" height="900"></div>
+<figure class="shot" data-shot="tab">
+  <div class="frame"><img src="shots/tab.webp" alt="The abdominopelvic tab: clusters outlined in the views and shown in 3D, the threshold and the list in the panel" width="1440" height="900"></div>
   <ol class="callouts">
-    <li data-t="nodeax" data-at="230,190" data-label="New extent: the dashes">The crawling dashes are what the node will become; the colour is the node as it was.</li>
-    <li data-t="nodecor nodesag" data-at="690,600" data-label="Same node, other views">Check the extent in every direction.</li>
-    <li data-t="chips" data-at="985,125" data-label="Anatomy (1–4)">Wrong anatomy? Click another, or press <kbd>1</kbd>–<kbd>4</kbd>.</li>
-    <li data-t="extent" data-at="960,190" data-label="Extent slider">The probability cut-off for this node, with its size in mL.</li>
-    <li data-t="paint erase" data-at="975,245" data-label="Paint b · Erase e">For edges the slider can't get right (<a href="#paint">Painting</a>).</li>
-    <li data-t="done cancel" data-at="960,300" data-label="Done ⏎ · Cancel esc">Apply, or put everything back as it was.</li>
-    <li data-t="keep remove" data-at="975,400" data-label="Keep (k) · Remove node">Decide a large output, or remove this node as a false positive.</li>
-    <li data-t="view3d" data-at="985,505" data-label="3D: drag to rotate">The whole node in 3D, its neighbours shown faintly. <kbd>shift</kbd>+move over it moves the slices there; double-click enlarges it.</li>
-    <li data-t="banner" data-at="330,765" data-label="Mode and keys">What you are doing and the keys that apply.</li>
+    <li data-t="tab" data-at="985,80" data-label="This model's tab">Decided / total for this model.</li>
+    <li data-t="thr" data-at="985,165" data-label="Threshold">This model's probability threshold. Drag it and the clusters, the outlines and the 3D view follow.</li>
+    <li data-t="thrn" data-at="985,215" data-label="Counts">Unset and decided clusters, and how many are smaller than the floor (not listed).</li>
+    <li data-t="floor" data-at="985,255" data-label="Smallest listed">Clusters smaller than this are not listed and stay out of the label. 0.065 mL is a sphere 5 mm across.</li>
+    <li data-t="sort" data-at="985,300" data-label="Order">Largest first, or head to foot.</li>
+    <li data-t="chip" data-at="985,345" data-label="A cluster">Its decision (○ unset), volume and any flags. Click the row to open it.</li>
+    <li data-t="big" data-at="985,390" data-label="Large">50 mL or more: look twice. Big outputs are often false positives, but some are real bulky nodes.</li>
+    <li data-t="acc rej" data-at="985,435" data-label="✓ · ✗">Accept or reject it straight from the list.</li>
+    <li data-t="rest complete" data-at="985,560" data-label="Accept the rest · Mark complete">See <a href="#finish">Step 4</a>.</li>
+    <li data-t="next" data-at="985,620" data-label="Next tab">The next model (or <kbd>]</kbd>).</li>
+    <li data-t="outline" data-at="250,200" data-label="Unset: outlined">An unset cluster in this slice. Click it to open it.</li>
+    <li data-t="view3d" data-at="790,800" data-label="Clusters in 3D">Click one to open it; <kbd>shift</kbd>+move moves the slices to the point under the mouse.</li>
   </ol>
 </figure>
-<div class="note"><p><b>Clicking anywhere else applies the current edit first</b> (like Done). Use <kbd>esc</kbd> if you want to throw it away.</p></div>
+<h3>Setting the threshold</h3>
+<p>It starts at p ≥ 0.5, close to what the model would output by itself. Drag it <b>right</b> (higher) until the
+smallest clusters at the bottom of the list still look like plausible nodes, and <b>left</b> (lower) to look for
+fainter nodes the model nearly missed. A lower threshold makes every cluster bigger and can merge neighbours. Each
+model keeps its own threshold, and it is saved with the case.</p>
 
-<h3 id="remove">Removing false positives</h3>
-<p>Two ways:</p>
+<h2 id="decide">7 · Step 3 · Decide each cluster</h2>
+<ol class="steps">
+  <li><b>Open a cluster</b>: press <kbd>n</kbd> (next unset), click its row, click it in a view, or click it in 3D.
+    The views move to it and the editor opens. Crawling black-and-white <b>dashes</b> (marching ants) show its extent in every view.
+    <kbd>z</kbd> zooms in on it.</li>
+  <li><b>Look at it</b> in all three views, scrolling through it. <kbd>space</kbd> hides the overlays to see the CT itself.</li>
+  <li><b>Decide</b>:
+    <ul>
+      <li>a lymph node of this group: <b>Accept</b> (<kbd>⏎</kbd> Enter, or <kbd>a</kbd>);</li>
+      <li>not a lymph node: <b>Reject: false positive</b> (<kbd>r</kbd>);</li>
+      <li>a node of another group: <kbd>1</kbd>–<kbd>4</kbd> or its button accepts it as that group
+        (1 axillary, 2 mediastinal, 3 abdominopelvic, 4 inguinal).</li>
+    </ul></li>
+  <li>The next unset cluster opens by itself. Keep going until the tab has none left.</li>
+</ol>
+<figure class="shot" data-shot="open">
+  <div class="frame"><img src="shots/open.webp" alt="An open cluster: marching ants around it in the views, the editor in the panel" width="1440" height="900"></div>
+  <ol class="callouts">
+    <li data-t="nodeax" data-at="180,170" data-label="Its extent: the dashes">What Accept would put in the label.</li>
+    <li data-t="nodecor nodesag" data-at="740,330" data-label="Same cluster, other views">Check it in every direction.</li>
+    <li data-t="title" data-at="985,250" data-label="The cluster">Its group and its decision so far.</li>
+    <li data-t="extent" data-at="985,320" data-label="Local threshold">This cluster's own threshold, with its volume (<a href="#adjust">Adjusting</a>).</li>
+    <li data-t="paint erase shape" data-at="985,390" data-label="Paint b · Erase e">For edges the threshold can't get right.</li>
+    <li data-t="accept reject" data-at="985,445" data-label="Accept ⏎ · Reject r">Your decision.</li>
+    <li data-t="classes" data-at="985,495" data-label="Accept as another group (1–4)">When the model gave it the wrong group.</li>
+    <li data-t="back" data-at="985,540" data-label="Back esc">Close it without deciding.</li>
+    <li data-t="row" data-at="985,665" data-label="Its row">Highlighted in the list.</li>
+    <li data-t="view3d" data-at="900,640" data-label="Bright in 3D">The open cluster stands out.</li>
+    <li data-t="banner" data-at="200,790" data-label="Mode and keys">What you are doing and the keys that apply.</li>
+  </ol>
+</figure>
+<p>The list shows every decision. Decided clusters get a number (<b>#1</b>, <b>#2</b>…). A cluster you move to
+another group shows <b>→ inguinal</b> here and <b>✓ from abd/pelvic</b> in the inguinal tab.</p>
+<figure class="shot side" data-shot="decided" data-margin="0 0 250 0" data-fs="15">
+  <div class="frame"><img src="shots/decided.webp" alt="The list after four decisions" width="312" height="593"></div>
+  <ol class="callouts">
+    <li data-t="tabcount" data-at="440,60" data-label="Decided / total">Per model, in its tab.</li>
+    <li data-t="thrn" data-at="440,160" data-label="Counts">Unset, decided, too small to list.</li>
+    <li data-t="acc" data-at="440,225" data-label="✓ accepted">In this group's label.</li>
+    <li data-t="rej" data-at="440,265" data-label="✗ rejected">A false positive: saved as "not a node", so the model learns from it.</li>
+    <li data-t="to" data-at="440,305" data-label="→ another group">Accepted as inguinal: in the inguinal label, listed in both tabs.</li>
+    <li data-t="unset" data-at="440,345" data-label="○ unset">Still to decide.</li>
+    <li data-t="rest complete" data-at="440,545" data-label="Accept the rest · Mark complete">See <a href="#finish">Step 4</a>.</li>
+  </ol>
+</figure>
+<h3>Changing your mind</h3>
+<p>Open a decided cluster again (click its row or click it in a view) and decide again: Accept, Reject, another group,
+or <b>Reset to unset</b>. <kbd>u</kbd> undoes the last decision.</p>
+<div class="note"><p><b>Decided clusters are frozen.</b> Moving the threshold afterwards re-forms only the unset ones,
+and a decided cluster never merges with a new one. One voxel belongs to at most one group: once accepted, it is out
+of every other model's clusters too.</p></div>
+
+<h2 id="adjust">8 · Adjusting a cluster (when it is badly off)</h2>
+<p>Most clusters only need a decision. When one's extent is clearly wrong:</p>
 <ul>
-  <li>While editing a node: <b>Remove node</b>.</li>
-  <li><b>Remove mode</b> (<kbd>r</kbd>, or <b>Remove nodes…</b>): every click removes the node under it. The banner turns red.
-    Press <kbd>r</kbd> or <kbd>esc</kbd> to leave remove mode.</li>
+  <li><b>Local threshold</b>: drag the slider in the editor until the dashes match the node. Left (lower p) makes
+    it bigger, right smaller. It grows along the model's own probability, so it follows the node's shape. This
+    changes only this cluster, not the model's threshold.</li>
+  <li><b>Paint and erase</b>: press <kbd>b</kbd> (paint) or <kbd>e</kbd> (erase) and drag in any view. <b>Disc</b>
+    paints on the slice you see; <b>Sphere</b> reaches the neighbouring slices too. The outline under the mouse shows
+    the brush; its size is the slider next to it (1–12 mm). Press <kbd>b</kbd> / <kbd>e</kbd> again, or <kbd>esc</kbd>, to stop.</li>
+  <li>Then <b>Accept</b> (or Reject) as usual. <kbd>u</kbd> undoes the last stroke or threshold move inside the cluster.
+    <b>Back</b> (<kbd>esc</kbd>) drops all of it: the cluster stays as it was.</li>
 </ul>
-<p>If the click lands on a <b>fused</b> blob (a false positive merged with a real node), the app splits it along the
-model's probability valley and removes only the part you clicked. Check the result; <kbd>u</kbd> undoes it.</p>
-<figure class="shot" data-shot="remove">
-  <div class="frame"><img src="shots/remove.webp" alt="Remove mode: a removed node shown in red" width="1440" height="900"></div>
-  <ol class="callouts">
-    <li data-t="banner" data-at="560,770" data-label="Remove mode is on">Red banner: each click removes a node.</li>
-    <li data-t="removed" data-at="250,200" data-label="Removed: shown in red">Removed false positives stay visible in red (toggle with <kbd>x</kbd>).</li>
-    <li data-t="toast" data-at="700,150" data-label="What happened">A short message after each action, with how to undo it.</li>
-    <li data-t="modebtn" data-at="985,330" data-label="Remove nodes… r">Turns remove mode on and off.</li>
-  </ol>
-</figure>
-<p>Removed nodes are saved too, as false positives, so they can teach the model what is <i>not</i> a node.</p>
-
-<h3 id="paint">Painting and erasing</h3>
-<p>When the extent slider can't get an edge right (a node touching a vessel, say), refine it by hand:</p>
-<ol class="steps">
-  <li>Click the node, then press <kbd>b</kbd> (paint) or <kbd>e</kbd> (erase). The banner says <b>PAINTING</b> or <b>ERASING</b> while it is on.</li>
-  <li>Drag in any view. The outline under the mouse shows exactly which voxels the brush will change. Set its size with the <b>brush</b> slider (1–12 mm).</li>
-  <li>To stop painting, press <kbd>b</kbd> (or <kbd>e</kbd>) again, or <kbd>esc</kbd>. What you painted stays, and the node is still in the editor.</li>
-  <li><b>Done</b> (<kbd>⏎</kbd>) when it looks right. To throw the painting away, press <kbd>esc</kbd> once more (<b>Cancel</b>): it undoes everything in this edit.</li>
-</ol>
 <figure class="shot" data-shot="paint">
-  <div class="frame"><img src="shots/paint.webp" alt="Painting: the brush outline next to a node" width="1440" height="900"></div>
+  <div class="frame"><img src="shots/paint.webp" alt="Painting with the sphere brush next to an inguinal node" width="1440" height="900"></div>
   <ol class="callouts">
-    <li data-t="cursor" data-at="640,620" data-label="Brush footprint">Exactly the voxels a dab here would change.</li>
-    <li data-t="stroke" data-at="330,330" data-label="Painted (brighter)">Your painting, in the brighter shade.</li>
-    <li data-t="paint erase" data-at="975,245" data-label="Paint b · Erase e">The active tool is highlighted.</li>
-    <li data-t="brush" data-at="1000,320" data-label="Brush size">Radius in mm.</li>
-    <li data-t="note" data-at="975,180" data-label="Extent locked">After painting, the extent slider no longer applies to this node.</li>
+    <li data-t="cursor" data-at="640,640" data-label="Brush">The voxels a dab here would change, on this slice (a sphere reaches the next ones too).</li>
+    <li data-t="stroke" data-at="330,330" data-label="Painted">Painting adds to the cluster's extent: the dashes follow it.</li>
+    <li data-t="paint erase" data-at="985,390" data-label="Paint b · Erase e">The active tool is highlighted.</li>
+    <li data-t="shape" data-at="985,350" data-label="Disc · Sphere">Your browser remembers the choice.</li>
+    <li data-t="brush" data-at="985,430" data-label="Brush size">Radius in mm.</li>
+    <li data-t="note" data-at="985,300" data-label="Threshold locked">After painting, the local threshold no longer applies.</li>
+    <li data-t="banner" data-at="200,790" data-label="PAINTING">Says so while a brush is on, and how to stop.</li>
   </ol>
 </figure>
-<p>To paint a node where the models found nothing at all, click there (nothing is added, but the other views jump to it),
-then press <kbd>b</kbd> and paint. Pick its anatomy with <kbd>1</kbd>–<kbd>4</kbd>.</p>
-<div class="note"><p><b><kbd>esc</kbd> always backs out one step:</b> a stroke in progress ends; then painting stops; then the edit is cancelled.
-If a text box has the cursor, the first <kbd>esc</kbd> just leaves the box.</p></div>
+<p><b>Confluent nodes.</b> Touching nodes come as one cluster; accept them together. If a cluster is part node and part
+something else (a node touching a vessel), raise its local threshold until the false part drops off, or erase it.</p>
+<div class="note"><p><b><kbd>esc</kbd> always backs out one step:</b> a stroke in progress ends; then the brush stops; then
+the cluster closes (Back); then an enlarged view goes back. If a text box has the cursor, the first <kbd>esc</kbd> just leaves the box.</p></div>
 
-<h2 id="hunt">9 · Step 3 · Find missed nodes</h2>
-<h3>Click an unlabeled node</h3>
-<p>If you see a node with no outline, click it. The app finds the strongest model probability within 3 mm of your click and
-grows a node from it, in that model's anatomy (<b>ADDING A NODE</b>). Then, as for adjusting:
-drag the <b>extent</b> slider until the dashes fit, fix the anatomy with <kbd>1</kbd>–<kbd>4</kbd> if needed, and press <kbd>⏎</kbd>.
-If no model has any probability there, nothing is added and a message says so: press <kbd>b</kbd> to paint it (<a href="#paint">Painting</a>).</p>
-<figure class="shot" data-shot="add">
-  <div class="frame"><img src="shots/add.webp" alt="Adding a node from a candidate" width="1440" height="900"></div>
+<h2 id="missed">9 · Missed nodes</h2>
+<p>If you see a node the model did not list, <b>click it</b> in a view. If the model has some probability there (below
+its threshold), a new cluster grows from it ("added by you"), with its own local threshold: fit it with the slider
+and Accept. If the model has no probability there at all, a message says so: press <kbd>b</kbd> and paint the node,
+then Accept. Either way it joins the list.</p>
+<figure class="shot" data-shot="added">
+  <div class="frame"><img src="shots/added.webp" alt="A cluster added from a click below the threshold" width="1440" height="900"></div>
   <ol class="callouts">
-    <li data-t="nodeax nodecor" data-at="330,250" data-label="The new node (preview)">Grown from the model's probability around the spot you picked.</li>
-    <li data-t="extent" data-at="960,195" data-label="Fit it with the slider">Lower p grows it, higher p shrinks it. Its size is at the right.</li>
-    <li data-t="chips" data-at="985,125" data-label="Anatomy (1–4)">The model it came from; change it if you disagree.</li>
-    <li data-t="done cancel" data-at="960,320" data-label="Done ⏎ adds it">Or Cancel (<kbd>esc</kbd>) if it isn't a node.</li>
-    <li data-t="row" data-at="975,790" data-label="The candidate you picked">Highlighted in the list; <kbd>n</kbd> goes to the next.</li>
-  </ol>
-</figure>
-<h3>Work down the candidates list</h3>
-<p><b>Candidates</b> are places where a model gave some probability but the segmentation has little or nothing:
-nodes it may have missed (<b>new</b>) or under-segmented (<b>grows</b>, with how much it already overlaps).</p>
-<ol class="steps">
-  <li>Set the <b>model probability</b> slider. Lower finds fainter signals but lists more.</li>
-  <li>Click a row, or press <kbd>n</kbd> / <kbd>p</kbd> for next / previous. The views jump there and the node editor opens at that threshold.</li>
-  <li>If it is a node, fit the extent and press <kbd>⏎</kbd>. If not, press <kbd>esc</kbd> and go to the next.</li>
-</ol>
-<p>Turn on <b>residual heat</b> (<kbd>h</kbd>) to see all of that remaining probability in the views at once.</p>
-<figure class="shot" data-shot="candidates">
-  <div class="frame"><img src="shots/candidates.webp" alt="The candidates list with the residual heat layer on" width="1440" height="900"></div>
-  <ol class="callouts">
-    <li data-t="heat" data-at="300,250" data-label="Residual heat (h)">Probability not in any segmentation yet, in cyan.</li>
-    <li data-t="slider thr" data-at="960,520" data-label="Threshold">The lowest probability listed.</li>
-    <li data-t="size" data-at="980,575" data-label="Size range (mL)">Ignore specks and huge regions.</li>
-    <li data-t="row" data-at="960,680" data-label="Click a row (n / p)">Anatomy, peak probability, size, and <b>new</b> or <b>grows</b>.</li>
-    <li data-t="count" data-at="1322,488">How many candidates there are at this threshold.</li>
+    <li data-t="nodeax" data-at="180,200" data-label="The added cluster">Grown from the model's probability around where you clicked.</li>
+    <li data-t="nodecor" data-at="760,330" data-label="Other views">Check its extent.</li>
+    <li data-t="title" data-at="985,250" data-label="Added by you">Not decided until you accept it.</li>
+    <li data-t="extent" data-at="985,320" data-label="Fit it">Lower p grows it, higher shrinks it; its volume is at the right.</li>
+    <li data-t="accept back" data-at="985,480" data-label="Accept · Back">Accept it, or Back if it isn't a node.</li>
   </ol>
 </figure>
 
-<h2 id="finish">10 · Step 4 · Complete, notes, save</h2>
-<figure class="shot side" data-shot="finish" data-margin="190 10 230 0" data-fs="15">
-  <div class="frame"><img src="shots/finish.webp" alt="The Segmentations, Display and Case sections" width="323" height="517"></div>
+<h2 id="finish">10 · Step 4 · Finish and save</h2>
+<ul>
+  <li><b>Accept the rest</b> accepts every unset cluster in the tab as it is, in one step (it asks first). Use it when you have
+    looked at them all and the rest are fine. <kbd>u</kbd> undoes it.</li>
+  <li><b>Mark complete</b> becomes available when the tab has nothing unset. Lowering the threshold later can list new
+    clusters; the anatomy is then no longer complete until you decide them.</li>
+  <li>The <b>Finish</b> tab sums up the case per group and marks every finished one complete.</li>
+  <li>Add a note if useful, then <b>Save &amp; next</b>.</li>
+</ul>
+<figure class="shot side" data-shot="finish" data-margin="0 0 260 0" data-fs="15">
+  <div class="frame"><img src="shots/finish.webp" alt="The Finish tab, Display options and the Case section" width="323" height="696"></div>
   <ol class="callouts">
-    <li data-t="show" data-at="-95,40" data-label="Show / hide">Show or hide one anatomy.</li>
-    <li data-t="ml" data-at="420,20" data-label="Volume">Its total volume now.</li>
-    <li data-t="clear" data-at="430,80" data-label="Clear (⇧1–4)">The whole anatomy is a true negative: no real nodes of that group in this scan.</li>
-    <li data-t="complete" data-at="430,140" data-label="Complete">Every node of this anatomy is labeled. Only complete anatomies become training labels.</li>
-    <li data-t="all" data-at="-95,178" data-label="All complete">Ticks all four.</li>
-    <li data-t="notes" data-at="-95,445" data-label="Notes">Anything worth telling the reviewer; saved with the case.</li>
-    <li data-t="state" data-at="430,405" data-label="Save status">"unsaved changes", "saved … v3", or an error.</li>
-    <li data-t="save next" data-at="-95,505" data-label="Save / Save & next">Save (<kbd>s</kbd>), or save and open the next case.</li>
-    <li data-t="undo" data-at="430,500" data-label="Undo u">Undo the last change (also <kbd>⌘Z</kbd>).</li>
+    <li data-t="finishtab" data-at="460,40" data-label="Finish">A tick in a tab means that group is complete.</li>
+    <li data-t="mark" data-at="460,105" data-label="mark">Mark one group complete (nothing unset).</li>
+    <li data-t="summary" data-at="460,170" data-label="Per group">Accepted (with volume), rejected, unset, done.</li>
+    <li data-t="unset" data-at="460,225" data-label="Still unset">Go to that tab (click the row) and decide them.</li>
+    <li data-t="all" data-at="460,280" data-label="Mark all complete">Every group with nothing unset.</li>
+    <li data-t="style" data-at="460,420" data-label="Fill · Outline o">How accepted clusters are drawn.</li>
+    <li data-t="rej others" data-at="460,490" data-label="Show">Rejected clusters (<kbd>x</kbd>); the other groups' accepted clusters.</li>
+    <li data-t="bone" data-at="460,540" data-label="3D bone">What the 3D view shows of the CT: bone above this many HU.</li>
+    <li data-t="wl" data-at="460,580" data-label="Window">The CT window preset.</li>
+    <li data-t="notes" data-at="460,630" data-label="Notes">Anything worth telling the reviewer; saved with the case.</li>
+    <li data-t="save next undo" data-at="460,680" data-label="Save · Save & next · Undo">Save (<kbd>s</kbd>), or save and open the next case.</li>
   </ol>
 </figure>
-<p><b>Complete means every node of that anatomy in this scan is correctly labeled</b>, including "there are none"
-(then use <b>clear</b> if the model found something, or just tick complete if it found nothing).
-An anatomy that isn't complete is saved as <i>in progress</i> and not used for training.</p>
 
 <h2 id="viewing">11 · Viewing tips</h2>
 <table class="keys">
   <tr><th>To</th><th>Do</th></tr>
   <tr><td>Step slices</td><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd> (×10), or the mouse wheel. They act on the view under the mouse.</td></tr>
-  <tr><td>Zoom</td><td><kbd>⌘</kbd> + wheel; <kbd>z</kbd> zooms in on the current node, and again back to the whole scan. With <b>link zoom</b> on, all three views zoom together.</td></tr>
+  <tr><td>Zoom</td><td><kbd>⌘</kbd> + wheel; <kbd>z</kbd> zooms in on the open cluster, and again back to the whole scan. With <b>link zoom</b> on, all three views zoom together.</td></tr>
   <tr><td>Pan</td><td><kbd>shift</kbd> + drag.</td></tr>
   <tr><td>Enlarge a view</td><td><b>Double-click</b> it (the 3D view too); double-click again, or <kbd>esc</kbd>, to go back.</td></tr>
-  <tr><td>Move the other views to a spot</td><td>Hold <kbd>shift</kbd> and move the mouse over a view, no button pressed. Over the 3D view, all three views move to the point on the node's surface. A cyan cross marks the spot for a moment.</td></tr>
+  <tr><td>Move the other views to a spot</td><td>Hold <kbd>shift</kbd> and move the mouse over a view, no button pressed. Over the 3D view, all three views move to the point under the mouse (bone or a cluster). A cyan cross marks the spot for a moment.</td></tr>
   <tr><td>See the CT without overlays</td><td><kbd>space</kbd> (again to bring them back).</td></tr>
-  <tr><td>Outline only</td><td><kbd>o</kbd>, or <b>Outline</b> under Display (<b>Fill</b> to go back). Your browser remembers the choice.</td></tr>
-  <tr><td>Show / hide layers</td><td><kbd>m</kbd> model output · <kbd>a</kbd> added/changed by you · <kbd>x</kbd> removed false positives · <kbd>h</kbd> residual heat.</td></tr>
-  <tr><td>Overlay strength</td><td>The <b>fill</b> slider (outlines stay).</td></tr>
+  <tr><td>Outline only</td><td><kbd>o</kbd>, or <b>Outline</b> under Display (<b>Fill</b> to go back).</td></tr>
+  <tr><td>3D</td><td>Drag to rotate. The bone slider under Display sets how much of the CT shows.</td></tr>
   <tr><td>Measure</td><td><kbd>c</kbd>, then drag (<a href="#measure">Measuring</a>).</td></tr>
-  <tr><td>Window / level</td><td>The preset menu (CT-Abdomen by default).</td></tr>
-  <tr><td>Read a voxel</td><td>Hover: HU, which segmentation, and each model's probability.</td></tr>
+  <tr><td>Read a voxel</td><td>Hover: HU, which cluster, and each model's probability.</td></tr>
 </table>
 
 <h2 id="measure">12 · Measuring with the ruler</h2>
 <ol class="steps">
-  <li>Press <kbd>c</kbd> (or <b>Ruler</b>). The banner says <b>RULER</b>; clicks no longer edit nodes.</li>
+  <li>Press <kbd>c</kbd> (or <b>Ruler</b>). The banner says <b>RULER</b>; clicks no longer open clusters.</li>
   <li>Drag across the node in any view. The length shows as you drag; let go to keep it.</li>
   <li>Press <kbd>c</kbd> or <kbd>esc</kbd> to stop measuring.</li>
 </ol>
@@ -349,10 +321,10 @@ An anatomy that isn't complete is saved as <i>in progress</i> and not used for t
     <li data-t="line" data-at="150,330" data-label="A ruler">Shown on its own slice, in the view it was drawn in.</li>
     <li data-t="label" data-at="560,330" data-label="Length (and name)">Its number, the name you gave it, and its length in mm.</li>
     <li data-t="end2" data-at="470,600" data-label="Drag an end to adjust">Drag its line to move it. <kbd>Delete</kbd> removes the one under the mouse.</li>
-    <li data-t="btn" data-at="900,382" data-label="Ruler c">Turns measuring on and off.</li>
-    <li data-t="row" data-at="900,470" data-label="Click: go to it">Each ruler with its length and slice; a click brings the views back to it.</li>
-    <li data-t="rename" data-at="1190,300" data-label="Name it">Optional, e.g. "node 3 short axis".</li>
-    <li data-t="del" data-at="1385,300" data-label="Delete">Removes it.</li>
+    <li data-t="btn" data-at="985,420" data-label="Ruler c">Turns measuring on and off.</li>
+    <li data-t="row" data-at="985,510" data-label="Click: go to it">Each ruler with its length and slice; a click brings the views back to it.</li>
+    <li data-t="rename" data-at="1200,580" data-label="Name it">Optional, e.g. "node 3 short axis".</li>
+    <li data-t="del" data-at="1385,580" data-label="Delete">Removes it.</li>
   </ol>
 </figure>
 <p>A ruler's ends and line can be dragged in any mode except painting. Rulers are saved with the case and come back when you reopen it.</p>
@@ -361,10 +333,9 @@ An anatomy that isn't complete is saved as <i>in progress</i> and not used for t
 <ul>
   <li><b>Save</b> (<kbd>s</kbd> or <kbd>⌘S</kbd>) writes a new version of every anatomy you changed. Nothing is overwritten:
     earlier versions stay, and your name and the time are recorded.</li>
-  <li><b>Reopening a case</b> loads your latest saved work, so you can continue where you stopped.</li>
+  <li><b>Reopening a case</b> brings back every decision, threshold and ruler, so you can continue where you stopped.</li>
   <li><b>Leaving with unsaved changes</b>: the browser asks before closing the tab.</li>
-  <li><b>Undo</b> (<kbd>u</kbd> or <kbd>⌘Z</kbd>) steps back one change at a time, including removals and painting.
-    Inside an edit, undoing past its start cancels the edit.</li>
+  <li><b>Undo</b> (<kbd>u</kbd> or <kbd>⌘Z</kbd>): with a cluster open, its last stroke or threshold move; otherwise the last decision.</li>
   <li><b>Everything you do is logged</b> with timestamps (clicks, slider moves, views) and saved with the case. It helps improve the tool.</li>
 </ul>
 <h3>"Your sign-in has expired"</h3>
@@ -381,9 +352,12 @@ An anatomy that isn't complete is saved as <i>in progress</i> and not used for t
   <tr><td>"WebGPU not available"</td><td>Use current Chrome or Edge (or Safari 26). Make sure hardware acceleration is on in the browser settings.</td></tr>
   <tr><td>A case is slow to open</td><td>The first case you open downloads its CT (about 190 MB). While you work, the <b>next</b> case is
     downloaded and prepared in the background; the status line (top right) ends with <b>next case ready</b> when it's done, and
-    <b>Save &amp; next</b> then opens it in a couple of seconds. The browser keeps only the current and next case (about 0.8 GB of disk).</td></tr>
-  <tr><td>Keys do nothing</td><td>A text box has the cursor (the notes, or a size box). Press <kbd>esc</kbd> or click on a view first.</td></tr>
-  <tr><td>Clicks paint (or measure) when you don't want them to</td><td>The banner says which mode is on. Press <kbd>esc</kbd>: each press backs out one step (painting, then the edit; ruler mode).</td></tr>
+    <b>Save &amp; next</b> then opens it in a couple of seconds.</td></tr>
+  <tr><td>Keys do nothing</td><td>A text box has the cursor (the notes, or the smallest-listed box). Press <kbd>esc</kbd> or click on a view first.</td></tr>
+  <tr><td>"Accept, reject or go Back first"</td><td>The open cluster has changes (painting, a threshold move). Decide it, or press <kbd>esc</kbd> to drop them.</td></tr>
+  <tr><td>Clicks paint (or measure) when you don't want them to</td><td>The banner says which mode is on. Press <kbd>esc</kbd>: each press backs out one step.</td></tr>
+  <tr><td>Hundreds of tiny clusters</td><td>Raise the threshold, or the <b>smallest listed</b> size.</td></tr>
+  <tr><td>A case you saved earlier opens empty</td><td>Saves made with the earlier version of the tool (before 2027) are not loaded; the worklist marks them "earlier save ignored".</td></tr>
   <tr><td>"view only" next to your name</td><td>Your account can't save in this app. Production is view-only for reviewers; check you are signed in as yourself.</td></tr>
   <tr><td>"SAVE FAILED"</td><td>Your work is still in the tab. Check the network and press Save again; if it keeps failing, tell Steve what the status line says.</td></tr>
   <tr><td>Forgot your password, or "Too many failed attempts"</td><td>Wait 15 minutes, or ask Steve for a new link.</td></tr>

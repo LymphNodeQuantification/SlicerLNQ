@@ -24,8 +24,9 @@ for (const c of cases) {
   const sparse = [];
   for (const m of models) sparse.push(SparseCodes.fromDense((await fetchTypedNrrd(`file://${root}/${c}/${m.file}`)).data as Uint16Array));
   const st = new CaseState(meta, seg0.data as Uint8Array, sparse);
-  // seeds: unlabelled residual peaks (what a click snaps to) at several strengths
-  const cands = st.candidates(codeOf(1e-3)).list.filter((c) => !c.rim).slice(0, 4);
+  // seeds: the peak of each model's biggest cluster outside the labels (what a click on it grows from)
+  const cands = models.map((_, m) => ({ m, c: st.clustersAt(m, codeOf(1e-3), 8).list[0] })).filter((x) => x.c)
+    .map(({ m, c }) => ({ model: m, peakIjk: st.ijkOf(c.peakIdx), peak: c.peak }));
   for (const cd of cands) {
     for (const p of P) {
       const code = codeOf(p);

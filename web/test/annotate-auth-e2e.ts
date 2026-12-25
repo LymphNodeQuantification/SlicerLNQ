@@ -94,13 +94,13 @@ check(wl.who.includes("Tagwa Idris") && wl.dev === "none" && wl.rows === 90, "wo
 check(await openCase("annotate"), "a case opens behind the sign-in (payloads, CT, saved work all through Caddy)");
 const st0 = await tab.ev(`({ user: __lnqa.me.user, canWrite: __lnqa.canWrite, db: __lnqa.cfg.db, cfgUser: __lnqa.cfg.user, dev: getComputedStyle(document.getElementById('dev')).display })`);
 check(st0.user === "idris" && st0.cfgUser === "idris" && st0.canWrite && st0.db === "lnq" && st0.dev === "none", "the app knows it is idris, may write, on lnq", JSON.stringify(st0));
-await tab.ev("__lnqa.setFpMl(5)"); await sleep(400);
-const keepFirst = async () => {
-  const i = await tab.ev(`__lnqa.large().findIndex(l => !l.removed)`);
-  await tab.ev(`__lnqa.keepLarge(${i})`);
-  return i;
+/** A real decision: accept the first unset cluster of a model that has one (v2 review). */
+const decideOne = async () => {
+  await tab.ev(`(() => { const L = __lnqa; const b = [0, 1, 2, 3].find((b) => L.rv.progress(b).unset > 0); L.setTab(b); return b; })()`);
+  await sleep(300);
+  return await tab.ev(`(() => { const L = __lnqa; const r = L.rows().find((x) => x.status === "unset"); return !!r && L.quickDecide(r.key, "accepted"); })()`);
 };
-await keepFirst();
+check(await decideOne(), "a cluster is accepted");
 const heads = async () => (await couchGet("lnq", `_all_docs?include_docs=true&startkey=${encodeURIComponent('"annotation:lnqweb."')}&endkey=${encodeURIComponent('"annotation:lnqweb.￰"')}`)).rows.map((r: any) => r.doc).filter((d: any) => d.case_id === caseId);
 const before = (await heads()).length;
 await tab.ev("__lnqa.save(false)");
@@ -113,9 +113,8 @@ check(!!blob && blob.created_by === "idris" && Object.keys(blob._attachments ?? 
 
 // 3. the session expires; she keeps working; the save prompts a sign-in and then completes
 await tab.send("Network.deleteCookies", COOKIE);
-await tab.ev("__lnqa.setFpMl(5)");
-// a real edit while signed out: toggle a large-output decision (keep <-> undecided)
-await tab.ev(`__lnqa.keepLarge(__lnqa.large().findIndex(l => !l.removed))`);
+// a real edit while signed out: one more decision
+await decideOne();
 const segSum = () => tab.ev(`(() => { let h = 0; const s = __lnqa.st.seg; for (let i = 0; i < s.length; i += 7) h = (h * 31 + s[i]) >>> 0; return h; })()`);
 const sumBefore = await segSum();
 const reauths0 = await tab.ev("__lnqa.authStats.reauths");

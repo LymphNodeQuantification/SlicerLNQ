@@ -7,7 +7,9 @@
  * VERBATIM from the payload meta, so nnU-Net (SimpleITK) sees exactly the CT grid; no float is
  * re-formatted on the way.
  */
-import type { CaseState, ModelInfo, NodeRecord, Vec3i } from "./case-state.ts";
+import type { CaseState, ModelInfo, Vec3i } from "./case-state.ts";
+import type { Cluster } from "./review.ts";
+import { pLo } from "./quant.ts";
 
 export async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
   const cs = new CompressionStream("gzip");
@@ -101,12 +103,14 @@ export function ijkToLps(st: CaseState, p: Vec3i): [number, number, number] {
   return out;
 }
 
-/** Slicer markups JSON: one Fiducial node per anatomy holding every node point of that anatomy.
- *  Label says what happened ("add 3", "fp 2", "adjust 1"); the description carries the log. */
-export function markupsJson(st: CaseState, bit: number, nodes: NodeRecord[]): string {
-  const m = st.models[st.slotOf(bit)];
-  const pts = nodes.filter((n) => n.bit === bit || (n.action === "delete" && n.bit === bit));
-  const labelOf = (n: NodeRecord) => (n.action === "delete" ? "fp" : n.action) + " " + n.id.slice(1);
+/** Slicer markups JSON: one Fiducial node per anatomy, one point per decided cluster of that
+ *  anatomy's tab (at its strongest voxel). The label says what was decided ("acc 3", "fp 2",
+ *  "to inguinal 5", "from axillary 7"); the description carries the decision as JSON. */
+export function markupsJson(st: CaseState, bit: number, clusters: Cluster[]): string {
+  const m = st.models[st.slotOf(bit)], slot = st.slotOf(bit);
+  const name = (b: number) => st.models[st.slotOf(b)].anatomy;
+  const labelOf = (c: Cluster) => c.status === "rejected" ? `fp ${c.id}`
+    : c.anatomy !== bit ? `to ${name(c.anatomy)} ${c.id}` : c.model >= 0 && c.model !== slot ? `from ${st.models[c.model].anatomy} ${c.id}` : `acc ${c.id}`;
   const doc = {
     "@schema": "https://raw.githubusercontent.com/slicer/slicer/main/Modules/Loadable/Markups/Resources/Schema/markups-schema-v1.0.3.json#",
     markups: [{
@@ -116,16 +120,17 @@ export function markupsJson(st: CaseState, bit: number, nodes: NodeRecord[]): st
       locked: true,
       fixedNumberOfControlPoints: false,
       labelFormat: "%N-%d",
-      lastUsedControlPointNumber: pts.length,
-      controlPoints: pts.map((n, k) => ({
+      lastUsedControlPointNumber: clusters.length,
+      controlPoints: clusters.map((c, k) => ({
         id: String(k + 1),
-        label: labelOf(n),
+        label: labelOf(c),
         description: JSON.stringify({
-          action: n.action, anatomy: n.anatomy, model: n.model, code: n.code, p_lo: n.p_lo,
-          peak_code: n.peak_code, voxels: n.voxels, ml: n.ml, leak: n.leak ?? false, t: n.t,
+          cluster: c.id, status: c.status, anatomy: name(c.anatomy), model: c.model >= 0 ? st.models[c.model].model : null,
+          code: c.code, p_lo: pLo(c.code), peak_code: c.peak, voxels: c.voxels.length, ml: +(c.voxels.length * st.voxelMl).toFixed(4),
+          local: c.local, edited: c.edited, added: c.added, bulk: c.bulk, t: c.decidedAt, by: c.by,
         }),
         associatedNodeID: "",
-        position: ijkToLps(st, n.seed_ijk),
+        position: ijkToLps(st, st.ijkOf(c.peakIdx)),
         orientation: [-1, 0, 0, 0, -1, 0, 0, 0, 1],
         selected: true, locked: true, visibility: true,
         positionStatus: "defined",

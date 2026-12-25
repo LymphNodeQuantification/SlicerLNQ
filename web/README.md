@@ -87,10 +87,11 @@ published. Once auth lands, the intended shape is `/studio/*` and `/blobs/<sha25
 same-origin from `lnq-chronicle.isomics.dev` behind the same login, which also removes CORS
 entirely.
 
-## LNQ Annotate (prototype, 2026-11-23)
+## LNQ Annotate (v2: the per-model review, 2026-12-24)
 
-Residual-guided correction of the four LNQ models' segmentations, producing per-anatomy training
-labels. The NIH masks are ignored. Plan: `~/.claude/plans/i-want-to-update-twinkly-locket.md`.
+A guided review of the four LNQ models' outputs, producing per-anatomy training labels. The NIH
+masks are ignored. Plan: `~/.claude/plans/i-want-to-update-twinkly-locket.md`; user guide and
+2-page cheat sheet: `web/help/`.
 
     # 1. payloads (once per case; resumable). Python is the only quantizer.
     ~/lnq-data/qc-venv/bin/python web/worker/annotate_payloads.py --all
@@ -98,83 +99,78 @@ labels. The NIH masks are ignored. Plan: `~/.claude/plans/i-want-to-update-twink
     deno run -A --config web/deno.json web/serve.ts --port 8791 --db lnq-dev
     # 3. open http://localhost:8791/lnq-annotate-worklist.html
 
+**The flow per case** (`web/lnq-annotate-browser.ts`, model of a decision in `annotate/review.ts`):
+1. **CT**: the scan alone, no overlays; the 3D view shows the bones.
+2. **A tab per model**: the model's own threshold (default p ≥ 0.5). Its **clusters** are the
+   26-connected components of that model's probability above it, over undecided voxels
+   (`CaseState.clustersAt`), largest first, down to a floor (0.065 mL, a 5 mm sphere). Unset
+   clusters are outlined in the slices and translucent in 3D while the threshold is dragged.
+   Open one (`n`, the list, a click in a view or in 3D): its local threshold and paint / erase
+   (disc or sphere) set its extent; **Accept** (`⏎`), **Reject** as a false positive (`r`), or
+   accept as another class (`1`-`4`).
+3. **Finish**: an anatomy is complete when none of its clusters is unset.
+
+Nothing is in a label until it is accepted. A decision freezes the cluster's voxels; decided
+voxels are left out of every model's clusters, so a threshold change re-forms only unset ones
+and each voxel is in at most one class.
+
 **Payload** (`~/lnq-data/web-payloads/ct_lymph_nodes/v1/<case>/`, ~1-25 MB per case; the CT is
 served from the original NRRD):
 - `q-<model>.nrrd`: uint16 log10 codes over [1e-8, 1], 0.028 % steps, stored for p ≥ 1e-6.
-- `seg0.nrrd`: one bit per anatomy, from each model's p ≥ 0.5 output.
-- `meta.json`: auto points, contested overlaps, and per-anatomy >50 mL size flags (the worklist
-  shows these only until a saved review replaces them).
+- `seg0.nrrd`: each model's p ≥ 0.5 output; v2 uses it only for the worklist's mL column.
+- `meta.json`: grid, CT header, per-model boxes and counts.
 
 **Saved per anatomy** (Chronicle, deterministic `annotation:lnqweb.<proj8>.<case>.vNNN`):
-- a binary `.seg.nrrd` with the CT header lines copied verbatim and Slicer segment metadata with
-  the SNOMED code;
-- a `.mrk.json` of node points (add / adjust / fp / reassign, with model, code and p);
-- the hard-negative `rejected` mask (removed false positives). Every save writes the whole mask,
-  so the newest save is authoritative on reload;
-- `large_outputs`: the flag size and, per component at or above it, the decision: `kept`,
-  `removed` or `unreviewed`;
-- the timestamped `events.jsonl` (every click, slider settle, commit and view change).
+- `seg_ref`: a binary `.seg.nrrd` of the accepted voxels, CT header lines copied verbatim, Slicer
+  segment metadata with the SNOMED code;
+- `markups_ref`: a `.mrk.json` with one point per decided cluster of that anatomy's tab;
+- `rejected_ref`: the hard-negative mask (rejected clusters), the whole case's;
+- `review_ref`: every decision of the case as JSON (each cluster's voxels as runs, the thresholds,
+  the floor). Every save writes it into each anatomy it saves, so the newest is authoritative;
+- `review`: `{schema: 2, threshold, floor_ml, accepted, rejected, reassigned_in/out, unset, hidden_small}`;
+- the timestamped `events.jsonl` and the rulers.
 
-**Status:** complete gives approved; otherwise in_progress.
+**Status:** complete gives approved; otherwise in_progress. Saves of the earlier tool (no
+`review.schema === 2`) are not loaded; the worklist marks them "earlier save ignored".
 
-**Large outputs:** a component at least the flag size (slider, 50 mL by default, remembered per
-browser) is listed as a possible false positive until the annotator decides it:
-- **keep** (`k` in the node editor) marks it a true positive;
-- **remove** marks it a false positive;
-- **restore** puts back a node removed earlier (in any session) and counts as keep.
-
-Some large outputs are real; MED_LYMPH_087's 4 L abdominopelvic conglomerate is one. Marking an
-anatomy complete with undecided large outputs asks first. Node selection and the extent threshold
-have no ROI box and no voxel cap, so the whole connected region is used however big it is.
-
-**Production, behind Google sign-in** (built 2026-11-23, not deployed yet). The runbook is
-`SlicerLNQ-Chronicler/docs/lnq-annotate-deploy.md`.
+**Production, behind sign-in.** The runbook is `SlicerLNQ-Chronicler/docs/lnq-annotate-deploy.md`.
 - Caddy serves `/annotate/` (db `lnq`) and `/annotate-dev/` (db `lnq-dev`) from one static
   build: `deno run -A --config web/deno.json web/build-annotate.ts [--prod-config FILE]`.
   Every app URL is relative (`config.json`, `couch/`, `payloads/`, `data/`).
 - Every request passes lnq-auth (`SlicerLNQ-Chronicler/ops/lnq-auth/`), so CouchDB sees the
-  signed-in user.
-- Who saves comes from `/auth/me`, never from `config.json`. The dev server answers `/auth/me`
-  for its fixed dev user.
-- A viewer gets a view-only app.
-- An expired session shows a sign-in prompt instead of failing (`annotate/auth.ts`). After the
-  popup sign-in the same request is retried, so an interrupted save completes.
+  signed-in user; who saves comes from `/auth/me`, never from `config.json`. A viewer gets a
+  view-only app; an expired session shows a sign-in prompt and an interrupted save completes.
 - A Blob is written in one `multipart/related` request with its bytes, because signed-in
   annotators may only create documents.
-- The browser keeps only the current and next case's CT in its cache.
+- The browser keeps only the current and next case's prepared CT in its cache.
 
-**Bits:** 0 axillary · 1 mediastinal · 2 abdominopelvic · 3 inguinal · 4 selected · 5 preview ·
-6 rejected · 7 added by the annotator (display only).
+**Bits:** 0 axillary · 1 mediastinal · 2 abdominopelvic · 3 inguinal (accepted) · 4 a decided
+cluster held while it is edited · 5 the open cluster's extent · 6 rejected · 7 the current tab's
+unset clusters (display only).
 
 **Checks:**
 
-    deno test -A --no-check web/test/annotate/                       # quantizer parity with Python
+    deno test -A --no-check web/test/annotate/                         # clusters, quantizer, prep, contour
+    deno run -A --no-check web/test/cluster-parity.ts                  # clustersAt vs SimpleITK, 3 cases x 4 models x 3 thresholds
     deno run -A --no-check --config web/deno.json web/test/grow-parity.ts MED_LYMPH_001 MED_LYMPH_047
-    deno run -A --no-check web/test/big-node-bench.ts MED_LYMPH_087    # uncapped flood vs dense BFS on a 4 L node
-    # saving tests: give the dev server a LOCAL CouchDB (COUCH_URL in the conf) so lnq-dev stays clean
+    deno run -A --no-check web/test/big-node-bench.ts MED_LYMPH_087     # timings; the 4 L cluster vs a dense BFS
+    # browser tests (headless Chrome on :9333). Saving tests: give the dev server a LOCAL CouchDB
+    # (COUCH_URL in the conf) so lnq-dev stays clean
     deno run -A --config web/deno.json web/serve.ts --port 8792 --db lnq-dev --chronicle-conf LOCAL.conf
-    deno run -A --no-check web/test/annotate-workflow.ts http://localhost:8792 --case MED_LYMPH_047 --save
-    deno run -A --no-check web/test/annotate-large.ts http://localhost:8792 --case MED_LYMPH_087   # no save
-    deno run -A --no-check web/test/annotate-large-persist.ts http://localhost:8792 --case MED_LYMPH_001
-    # paint mode / Esc, marching ants, fill/outline, double-click maximize, shift+move jump (slices + 3D), rulers
-    deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save
+    deno run -A --no-check web/test/annotate-review.ts http://localhost:8792 --case MED_LYMPH_047 --save
+    deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save   # Esc, ants, outline, maximize, jump, rulers
     # sign-in end to end, on the local production-shaped stack (ops/lnq-auth/e2e/local_stack.py)
     deno run -A --no-check web/test/annotate-auth-e2e.ts http://localhost:8443 --couch-conf LOCAL.conf
     # --save tests write to whatever db the server uses: never point them at a case someone is reviewing
-    ~/lnq-data/qc-venv/bin/python web/test/check-saved.py --db lnq-dev   # SimpleITK: CT grid, binary, counts, sha
 
-Results as of 2026-11-23: the above pass. On MED_LYMPH_087's 4 L node (5.15 M voxels) the
-selection matches a dense BFS exactly, and a re-threshold takes ~0.2-0.45 s.
-
-Results as of 2026-11-22:
-- grow parity: 108/108 identical voxel sets (TypeScript vs SimpleITK).
-- save → reload: bit-exact.
-- saved segs: on the CT grid at 1e-6, binary, counts and sha256 match.
-- MED_LYMPH_087 (512×512×718, 11 M residual voxels): loads in ~21 s from cache, JS heap ~350 MB.
+Results as of 2026-12-24: all of the above pass. `clustersAt` matches SimpleITK on 395
+components; on MED_LYMPH_087 a whole-scan labelling takes at most 174 ms (abdominopelvic at
+p ≥ 1e-6, 11 M voxels), and its 4 L cluster equals a dense BFS exactly.
 
 **Not yet:**
-- ROI cut-line fallback for the splitter.
-- Production deploy (built and tested locally; waiting on the Google client, see the runbook). ORCID.
+- A split tool for confluent clusters (the JEI valley splitter, `CaseState.splitBasin`, is kept).
+- Landmark-based class suggestion (e.g. TotalSegmentator bones: femur versus scapula).
+- Re-import of the earlier tool's practice saves, if they turn out to be worth keeping.
 - Desktop-Slicer load check of the written `.seg.nrrd`/`.mrk.json`.
 - Moving the generic pieces into SlicerLive (Phase C).
 

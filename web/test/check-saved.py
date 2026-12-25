@@ -25,7 +25,8 @@ a = ap.parse_args()
 if a.db == "lnq":
     sys.exit("dev databases only")
 conf = dict(l.strip().split("=", 1) for l in open(a.conf) if "=" in l and not l.strip().startswith("#"))
-base = f"https://{conf['DOMAIN_NAME'].strip()}"
+# COUCH_URL (a local throwaway CouchDB, as for the saving tests) wins over the production domain
+base = conf["COUCH_URL"].strip().rstrip("/") if conf.get("COUCH_URL") else f"https://{conf['DOMAIN_NAME'].strip()}"
 auth = "Basic " + base64.b64encode(f"admin:{conf['COUCHDB_ADMIN_PASSWORD'].strip().strip(chr(34))}".encode()).decode()
 
 
@@ -63,14 +64,17 @@ for d in docs:
     good = sha_ok and same_grid(seg, ref, 1e-6) and vals <= {0, 1} and n == d["voxels"]
     ok &= good
     extra = []
-    for ref_key in ("markups_ref", "events_ref", "rejected_ref"):
+    for ref_key in ("markups_ref", "events_ref", "rejected_ref", "review_ref"):
         r = d.get(ref_key)
         if not r:
             continue
         bd = get(f"/{a.db}/{urllib.parse.quote(r['blob_id'], safe='')}")
         nm = next(iter(bd["_attachments"]))
         raw = get(f"/{a.db}/{urllib.parse.quote(r['blob_id'], safe='')}/{urllib.parse.quote(nm)}", raw=True)
-        if ref_key == "markups_ref":
+        if ref_key == "review_ref":
+            rv = json.loads(raw)
+            extra.append(f"review: {len(rv['clusters'])} decided clusters")
+        elif ref_key == "markups_ref":
             extra.append(f"{len(json.loads(raw)['markups'][0]['controlPoints'])} points")
         elif ref_key == "events_ref":
             extra.append(f"{len(raw.splitlines())} events")

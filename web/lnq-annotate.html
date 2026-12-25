@@ -11,23 +11,28 @@
   header h1 { font-size:14px; margin:0; font-weight:600; letter-spacing:.02em; white-space:nowrap; }
   #dev { background:#b3261e; color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; letter-spacing:.08em; display:none; }
   #case-label { color:var(--accent); font-weight:600; }
-  #flags { color:var(--warn); font-size:12px; cursor:pointer; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #flags.ok { color:var(--ok); cursor:default; }
+  #progress { color:var(--dim); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
   #status { color:var(--dim); font-size:12px; margin-left:auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:40vw; }
   header a { color:var(--dim); font-size:12px; white-space:nowrap; }
   #who { white-space:nowrap; }
   main { flex:1; display:flex; min-height:0; position:relative; }
-  #views { flex:1; display:grid; grid-template-columns:1.6fr 1fr; grid-template-rows:1fr 1fr; gap:2px; background:var(--line); min-width:0; }
-  #cell-axial { grid-row: 1 / span 2; }
+  #views { flex:1; display:grid; grid-template-columns:1.6fr 1fr; grid-template-rows:1fr 1fr 1fr; gap:2px; background:var(--line); min-width:0; }
+  #cell-axial { grid-row: 1 / span 3; }
+  #cell-3d { grid-column:2; grid-row:3; }
+  #cell-3d span.lbl { right:8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #cell-3d canvas { cursor:grab; }
   /* double-click a view: it fills the view area (again: back) */
   #views.maxed { grid-template-columns:1fr; grid-template-rows:1fr; }
   #views.maxed .cell { display:none; }
   #views.maxed .cell.max { display:block; grid-row:1; grid-column:1; }
+  /* double-click the 3D view: it fills the view area (again: back) */
+  #views.max3d { grid-template-columns:1fr; grid-template-rows:1fr; }
+  #views.max3d .cell { display:none; }
+  #views.max3d #cell-3d { display:block; grid-row:1; grid-column:1; }
   .cell { position:relative; background:#000; min-width:0; min-height:0; }
   .cell.active { outline:1px solid #3b4f78; outline-offset:-1px; }
   .cell canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
   .cell canvas.ov { z-index:1; touch-action:none; cursor:crosshair; }
-  body.brush .cell canvas.ov { cursor:crosshair; }
   body.painting .cell canvas.ov { cursor:none; }
   .cell span.lbl { position:absolute; top:6px; left:8px; font-size:11px; color:var(--dim); letter-spacing:.06em;
                    pointer-events:none; text-shadow:0 1px 3px #000; z-index:2; font-variant-numeric:tabular-nums; }
@@ -35,7 +40,6 @@
                  z-index:5; display:none; padding:6px 14px; border-radius:7px; font-size:13px; pointer-events:none;
                  background:rgba(10,14,22,.92); border:2px solid #fff; box-shadow:0 2px 12px rgba(0,0,0,.6); }
   #mode-banner b { font-size:14px; }
-  #mode-banner.remove { border-color:#ff5a64 !important; }
   #mode-banner.ruler { border-color:#ffd166 !important; }
   #mode-banner .ants { padding:0 3px; border:1.5px dashed #fff; outline:1.5px solid #000; outline-offset:-3px; }
   .probe { position:absolute; left:6px; bottom:6px; z-index:3; pointer-events:none; font:11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -45,7 +49,6 @@
   #hidden-badge { position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:6; display:none; pointer-events:none;
                   background:rgba(10,14,22,.9); border:1px solid #9fb3d0; border-radius:6px; padding:3px 10px; font-size:12px; color:#dfe7f3; }
   body.overlays-hidden #hidden-badge { display:block; }
-  body.removing .cell canvas.ov { cursor:not-allowed; }
   .sw { width:11px; height:11px; border-radius:2px; flex:none; display:inline-block; vertical-align:-1px; }
   aside { width:340px; flex:none; padding:10px 12px; border-left:1px solid var(--line); background:var(--panel); overflow-y:auto; }
   aside section { margin-bottom:14px; }
@@ -54,12 +57,15 @@
   aside h2 .hint { text-transform:none; letter-spacing:0; font-weight:400; font-size:11px; text-align:right; }
   label { display:flex; align-items:center; gap:6px; margin:3px 0; }
   input[type=range] { width:100%; accent-color:var(--accent); }
-  input[type=number] { width:58px; background:#0d1219; color:var(--ink); border:1px solid var(--line); border-radius:4px; padding:2px 4px; }
+  input[type=number] { width:62px; background:#0d1219; color:var(--ink); border:1px solid var(--line); border-radius:4px; padding:2px 4px; }
   select, textarea { width:100%; background:#0d1219; color:var(--ink); border:1px solid var(--line); border-radius:5px; padding:4px 6px; font:inherit; }
   button { background:#1d2634; color:var(--ink); border:1px solid var(--line); border-radius:5px; padding:3px 8px; cursor:pointer; font-size:12px; }
   button:hover { border-color:var(--accent); color:var(--accent); }
   button.on { border-color:var(--accent); color:#000; background:var(--accent); }
   button.primary { background:#2b5fd9; border-color:#2b5fd9; color:#fff; }
+  button.accept { background:#1f7a3d; border-color:#2a9a50; color:#fff; font-weight:600; }
+  button.reject { background:#8a1f28; border-color:#b02a35; color:#fff; font-weight:600; }
+  button.accept:hover, button.reject:hover, button.primary:hover { color:#fff; border-color:#fff; }
   button:disabled { opacity:.4; cursor:default; }
   .row { display:flex; gap:4px; flex-wrap:wrap; align-items:center; }
   .readout { display:flex; justify-content:space-between; font-variant-numeric:tabular-nums; color:var(--dim); font-size:12px; }
@@ -67,40 +73,37 @@
   .muted { color:var(--dim); font-size:11px; }
   .warn { color:var(--warn); font-size:12px; }
   kbd { background:#1d2634; border:1px solid var(--line); border-radius:3px; padding:0 4px; font-size:10px; color:var(--ink); }
-  #node-box { border:1px solid var(--line); border-radius:7px; padding:8px 10px; background:#10151e; }
-  body.editing #node-box { border:2px solid #fff; }
-  #node-idle p { margin:0 0 4px; color:var(--dim); font-size:12px; }
-  #node-idle a { color:var(--accent); }
-  #node-edit { display:none; }
-  body.editing #node-edit { display:block; }
-  body.editing #node-idle { display:none; }
-  #node-title { font-weight:700; margin-bottom:4px; }
+  /* tabs: CT, the four models, Finish */
+  #tabs { display:grid; grid-template-columns:repeat(3, 1fr); gap:4px; margin-bottom:10px; }
+  #tabs button { display:flex; flex-direction:column; align-items:flex-start; padding:4px 6px; min-width:0; text-align:left; }
+  #tabs button .tn { font-weight:600; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+  #tabs button .tc { font-size:10.5px; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  #tabs button.cur { border:2px solid var(--accent); padding:3px 5px; background:#232e40; color:var(--ink); }
+  #tabs button.done .tc { color:var(--ok); }
+  .pane { display:none; }
+  .pane.cur { display:block; }
+  .pane p { margin:0 0 6px; color:var(--dim); font-size:12px; }
+  #m-title { font-weight:700; font-size:14px; display:flex; align-items:center; gap:6px; }
+  #thr { accent-color:var(--accent); }
+  #edit-box { display:none; border:2px solid #fff; border-radius:7px; padding:8px 10px; background:#10151e; margin:8px 0; }
+  body.editing #edit-box { display:block; }
+  #e-title { font-weight:700; margin-bottom:2px; }
   #extent { accent-color:#fff; }
+  #e-class button { padding:2px 6px; font-size:11px; }
+  #e-class button.on { background:#2a3550; color:var(--ink); border-color:#9fb3d0; }
   table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
   td { padding:2px 3px; border-bottom:1px solid #1b2230; }
-  #cands { position:relative; max-height:230px; overflow-y:auto; border:1px solid var(--line); border-radius:5px; }
-  #cands tr { cursor:pointer; }
-  #cands td { white-space:nowrap; }
-  #cands tr:hover { background:#1b2433; }
-  #cands tr.cur { background:#2a3550; }
-  #large { max-height:160px; overflow-y:auto; border:1px solid var(--line); border-radius:5px; }
-  #large tr { cursor:pointer; }
-  #large td { white-space:nowrap; }
-  #large tr:hover { background:#1b2433; }
-  #large tr.cur { background:#2a3550; }
-  #large td button { padding:0 6px; font-size:11px; }
-  .check { color:var(--warn); font-weight:600; }
-  .kept { color:var(--ok); font-weight:600; }
-  .rm { color:var(--bad); font-weight:600; }
-  #b-keep.on { background:var(--ok); border-color:var(--ok); color:#000; }
-  table.layers td { border:0; padding:1px 3px; vertical-align:middle; }
-  #c3d { width:100%; aspect-ratio:1.6; display:block; background:#05070b; border:1px solid var(--line); border-radius:5px; }
-  #sec-3d { display:none; }
-  body.editing #sec-3d { display:block; }
-  /* double-click the 3D view: it covers the view area (again: back) */
-  body.editing.max-3d #sec-3d { display:flex; flex-direction:column; position:absolute; left:0; top:0; bottom:0; right:340px;
-                                z-index:4; margin:0; padding:8px 10px; background:var(--bg); }
-  body.max-3d #c3d { flex:1; min-height:0; aspect-ratio:auto; }
+  #clist { position:relative; max-height:300px; overflow-y:auto; overflow-x:hidden; border:1px solid var(--line); border-radius:5px; }
+  #clist tr { cursor:pointer; }
+  #clist td { white-space:nowrap; }
+  #clist tr:hover { background:#1b2433; }
+  #clist tr.cur { background:#2a3550; }
+  #clist td button { padding:0 5px; font-size:11px; }
+  .st-unset { color:var(--dim); }
+  .st-acc { color:var(--ok); font-weight:600; }
+  .st-rej { color:var(--bad); font-weight:600; }
+  .st-to { color:#ffd166; font-weight:600; }
+  #clist td.flag { color:var(--warn); font-size:10.5px; white-space:normal; line-height:1.15; }
   #rulers { max-height:150px; overflow-y:auto; border:1px solid var(--line); border-radius:5px; }
   #rulers tr { cursor:pointer; }
   #rulers td { white-space:nowrap; }
@@ -109,6 +112,7 @@
   #rulers tr.cur { background:#2a3550; }
   #rulers td button { padding:0 6px; font-size:11px; }
   input.rname-in { width:100%; background:#0d1219; color:var(--ink); border:1px solid var(--accent); border-radius:4px; padding:1px 4px; font:inherit; }
+  #summary td { padding:3px 4px; }
   #toast { position:fixed; left:50%; top:52px; transform:translateX(-50%); background:#22304a; border:1px solid #3b4f78;
            padding:6px 14px; border-radius:6px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:10; }
   #toast.show { opacity:1; }
@@ -119,7 +123,7 @@
   <h1>LNQ Annotate</h1>
   <span id="dev">DEV · lnq-dev</span>
   <span id="case-label">—</span>
-  <span id="flags"></span>
+  <span id="progress"></span>
   <a href="./lnq-annotate-worklist.html" id="to-worklist">worklist</a>
   <a href="./help/guide.html" target="lnq-help" rel="noopener" id="to-guide" title="the user guide, in its own tab">user guide</a>
   <a href="./help/cheatsheet.html" target="lnq-cheatsheet" rel="noopener" id="to-cheat" title="?: the one-page cheat sheet, in its own tab">cheat sheet <kbd>?</kbd></a>
@@ -134,89 +138,83 @@
     <div class="cell active" id="cell-axial"><canvas id="c-axial"></canvas><canvas id="o-axial" class="ov"></canvas><span class="lbl" id="l-axial">axial</span><div class="probe" id="p-axial"></div></div>
     <div class="cell" id="cell-coronal"><canvas id="c-coronal"></canvas><canvas id="o-coronal" class="ov"></canvas><span class="lbl" id="l-coronal">coronal</span><div class="probe" id="p-coronal"></div></div>
     <div class="cell" id="cell-sagittal"><canvas id="c-sagittal"></canvas><canvas id="o-sagittal" class="ov"></canvas><span class="lbl" id="l-sagittal">sagittal</span><div class="probe" id="p-sagittal"></div></div>
+    <div class="cell" id="cell-3d"><canvas id="c3d"></canvas><span class="lbl" id="l-3d" title="bones, with this model's clusters: unset translucent, accepted solid, the open one bright · drag: rotate · click: open a cluster · shift+move: jump the slices · double-click: enlarge">3D · drag: rotate · click: open · double-click: enlarge</span></div>
   </div>
 
   <aside>
-    <section>
-      <h2><span>Node</span></h2>
-      <div id="node-box">
-        <div id="node-idle">
-          <p>Step through the axials with <kbd>↑</kbd> <kbd>↓</kbd> (<kbd>PgUp</kbd> <kbd>PgDn</kbd> ×10).</p>
-          <p><b>Click a segmented node</b> to edit it: extent threshold, paint, erase, or remove it.</p>
-          <p><b>Click an unlabeled node</b> to add it: set its extent with the slider, then paint/erase if needed.</p>
-          <p>Or pick a <b>candidate</b> below. <kbd>space</kbd> hides/shows all overlays, <kbd>o</kbd> switches fill / outline.</p>
-          <p><b>Shift+move</b> (no button) over a view jumps the other views there; <b>double-click</b> a view to enlarge it.</p>
-          <p><b>Large outputs</b> (below) are flagged as possible false positives: <b>keep</b> the real ones, remove the rest.</p>
-          <p>New here? The <a href="./help/guide.html" target="lnq-help" rel="noopener">user guide</a> walks through each task; <kbd>?</kbd> opens the cheat sheet.</p>
-          <div class="row" style="margin-top:6px"><button id="b-remove-mode" title="r: click nodes to remove them as false positives">Remove nodes… <kbd>r</kbd></button>
-            <button id="b-ruler" title="c: drag across a node in any view to measure it">Ruler <kbd>c</kbd></button></div>
+    <nav id="tabs" title="[ and ]: previous / next tab"></nav>
+
+    <section class="pane" id="pane-ct">
+      <h2><span>1 · Read the CT</span><span class="hint"><kbd>]</kbd> next tab</span></h2>
+      <p>No overlays yet: scroll through the scan first. <kbd>↑</kbd> <kbd>↓</kbd> step the axials
+        (<kbd>PgUp</kbd> <kbd>PgDn</kbd> ×10), or wheel over any view. <b>Shift+move</b> jumps the other views to the
+        pointer; <b>double-click</b> enlarges a view.</p>
+      <p>Then work through one tab per model: each lists that model's clusters for you to accept or reject.</p>
+      <div class="row"><button id="b-start" class="primary">Start: Axillary ▸</button></div>
+    </section>
+
+    <section class="pane" id="pane-model">
+      <div id="m-title">—</div>
+      <div class="readout" style="margin-top:6px"><span>threshold <b id="thr-v">—</b></span></div>
+      <input type="range" id="thr" min="0" max="1000" value="900" title="this model's probability threshold: its clusters are the connected regions above it">
+      <div id="thr-n" class="muted">—</div>
+      <div class="row muted">smallest listed <input type="number" id="floor" value="0.065" step="0.005" min="0"> mL
+        <span id="floor-hint">(a 5 mm sphere)</span>
+        <select id="sort" style="width:auto;margin-left:auto" title="list order"><option value="size">largest first</option><option value="pos">head to foot</option></select></div>
+
+      <div id="edit-box">
+        <div id="e-title">—</div>
+        <div class="readout" style="margin-top:4px"><span>local threshold <b id="ext-v">—</b></span><span id="ext-size">—</span></div>
+        <input type="range" id="extent" min="0" max="1000" value="500" title="this cluster's own threshold: the dashed outline shows its extent">
+        <div id="e-note" class="muted"></div>
+        <div class="row" style="margin-top:6px">
+          <button id="b-paint" title="b: paint into this cluster">Paint <kbd>b</kbd></button>
+          <button id="b-erase" title="e: erase from this cluster">Erase <kbd>e</kbd></button>
+          <button id="b-disc" title="brush on the slice only">Disc</button><button id="b-sphere" title="brush reaching the neighbouring slices too">Sphere</button>
+          <input type="range" id="brush" min="1" max="12" value="3" style="width:64px" title="brush radius"><span id="brush-v" class="muted">3 mm</span>
         </div>
-        <div id="node-edit">
-          <div id="node-title">—</div>
-          <div class="row" id="node-anat"></div>
-          <div class="readout" style="margin-top:6px"><span>extent <b id="ext-value">—</b></span><span id="ext-size">—</span></div>
-          <input type="range" id="extent" min="0" max="1000" value="500">
-          <div id="ext-note" class="muted"></div>
-          <div class="row" style="margin-top:6px">
-            <button id="b-paint" title="b: paint into this node">Paint <kbd>b</kbd></button>
-            <button id="b-erase" title="e: erase from this node">Erase <kbd>e</kbd></button>
-            <span class="muted">brush</span><input type="range" id="brush" min="1" max="12" value="3" style="width:80px"><span id="brush-v" class="muted">3 mm</span>
-          </div>
-          <div class="row" style="margin-top:8px">
-            <button id="b-done" class="primary">Done <kbd>⏎</kbd></button>
-            <button id="b-cancel">Cancel <kbd>esc</kbd></button>
-            <button id="b-keep" title="k: this node is real (a true positive) even though it is large">Keep: true positive <kbd>k</kbd></button>
-            <button id="b-remove" title="remove this node as a false positive (u undoes)">Remove node</button>
-          </div>
+        <div class="row" style="margin-top:8px">
+          <button id="b-accept" class="accept" title="Enter or a: this is a lymph-node cluster of this class">Accept <kbd>⏎</kbd></button>
+          <button id="b-reject" class="reject" title="r: not a lymph node (a false positive)">Reject: false positive <kbd>r</kbd></button>
         </div>
+        <div class="row" style="margin-top:6px" id="e-class"></div>
+        <div class="row" style="margin-top:6px">
+          <button id="b-reset" title="take the decision back: the cluster is unset again">Reset to unset</button>
+          <button id="b-back" title="Esc: close without deciding (changes are dropped)">Back <kbd>esc</kbd></button>
+          <span class="muted" style="margin-left:auto"><kbd>n</kbd>/<kbd>p</kbd> next / prev unset</span>
+        </div>
+      </div>
+
+      <div id="clist" style="margin-top:6px"><table><tbody id="c-body"></tbody></table></div>
+      <div class="row" style="margin-top:6px">
+        <button id="b-accept-rest" title="accept every unset cluster in this list, as this model's class">Accept the rest</button>
+        <button id="b-complete" title="every cluster of this model is decided">Mark complete</button>
+        <button id="b-next-tab" style="margin-left:auto">Next ▸</button>
       </div>
     </section>
 
-    <section id="sec-3d">
-      <h2><span>Node in 3D</span><span class="hint">drag: rotate · shift+move: jump · double-click: enlarge / back</span></h2>
-      <canvas id="c3d"></canvas>
-    </section>
-
-    <section id="sec-large">
-      <h2><span>Large outputs</span><span class="muted" id="large-count">—</span></h2>
-      <div class="readout"><span>flag nodes ≥ <b id="fp-ml-v">50 mL</b> as possible false positives</span></div>
-      <input type="range" id="fp-ml" min="0" max="300" value="100" title="nodes at least this big are listed for an explicit keep / remove decision">
-      <div id="large" style="margin-top:4px"><table><tbody id="large-body"></tbody></table></div>
-    </section>
-
-    <section>
-      <h2><span>Candidates</span><span class="muted" id="cand-count">—</span></h2>
-      <div class="readout"><span>model probability ≥ <b id="cand-thr">—</b></span><span class="muted"><kbd>n</kbd>/<kbd>p</kbd> next/prev</span></div>
-      <input type="range" id="cand-slider" min="0" max="1000" value="600">
-      <div class="row muted">size <input type="number" id="cand-min" value="0.05" step="0.05" min="0"> –
-        <input type="number" id="cand-max" value="50" step="5" min="0"> mL · Dice with existing ≤ 0.5</div>
-      <div id="cands" style="margin-top:4px"><table><tbody id="cand-body"></tbody></table></div>
+    <section class="pane" id="pane-finish">
+      <h2><span>Finish</span><span class="hint">every cluster decided = complete</span></h2>
+      <table id="summary"><tbody id="sum-body"></tbody></table>
+      <div class="row" style="margin-top:6px"><button id="b-all-complete" class="primary">Mark all complete</button>
+        <span class="muted">only anatomies with nothing unset</span></div>
     </section>
 
     <section id="sec-rulers">
       <h2><span>Rulers</span><span class="muted" id="ruler-count">none</span></h2>
-      <div class="row"><button id="b-ruler2" title="c: drag across a node in any view to measure it">Ruler <kbd>c</kbd></button>
+      <div class="row"><button id="b-ruler" title="c: drag across a node in any view to measure it">Ruler <kbd>c</kbd></button>
         <span class="muted">click a row to go there · <kbd>del</kbd> deletes the one under the pointer</span></div>
       <div id="rulers" style="margin-top:4px"><table><tbody id="ruler-body"></tbody></table></div>
     </section>
 
     <section>
-      <h2><span>Segmentations</span><span class="muted">show · mL · clear (all TN) · complete</span></h2>
-      <table><tbody id="anat-body"></tbody></table>
-      <label style="margin-top:4px"><input type="checkbox" id="all-complete"> All anatomies complete (every node labeled)</label>
-    </section>
-
-    <section>
       <h2><span>Display</span></h2>
-      <table class="layers"><tbody>
-        <tr><td><input type="checkbox" id="ly-model" checked></td><td><span id="sw-model" class="sw"></span></td><td>model output (p ≥ 0.5)</td><td><kbd>m</kbd></td></tr>
-        <tr><td><input type="checkbox" id="ly-added" checked></td><td><span id="sw-added" class="sw"></span></td><td>added / changed by you</td><td><kbd>a</kbd></td></tr>
-        <tr><td><input type="checkbox" id="ly-rejected" checked></td><td><span class="sw" style="background:#ff3c46;opacity:.6"></span></td><td>removed false positives</td><td><kbd>x</kbd></td></tr>
-        <tr><td><input type="checkbox" id="ly-heat"></td><td><span class="sw" style="background:linear-gradient(90deg,#0a3a55,#00b4ff,#fff)"></span></td><td>residual heat (candidate threshold)</td><td><kbd>h</kbd></td></tr>
-      </tbody></table>
-      <div class="row" style="margin-top:4px"><span class="muted" style="width:70px">nodes as</span>
+      <div class="row"><span class="muted" style="width:70px">accepted as</span>
         <button id="st-fill" title="o: filled, with an outline">Fill</button><button id="st-outline" title="o: outline only, the CT shows through">Outline <kbd>o</kbd></button></div>
       <label><span class="muted" style="width:70px">fill</span><input type="range" id="fill" min="0" max="100" value="35"></label>
+      <label><input type="checkbox" id="show-rej" checked> rejected clusters (faint red) <kbd>x</kbd></label>
+      <label><input type="checkbox" id="show-others"> the other classes' accepted clusters</label>
+      <label style="white-space:nowrap"><span class="muted" style="flex:none">3D bone ≥</span><input type="range" id="bone" min="100" max="900" value="300" step="10" title="the CT shown in 3D: bone above this many HU" style="flex:1;min-width:0"><span id="bone-v" class="muted" style="flex:none">300 HU</span></label>
       <div class="row">
         <label style="margin:0"><input type="checkbox" id="link-zoom" checked> link zoom</label>
         <button id="zoom-toggle" style="margin-left:auto">Zoom in <kbd>z</kbd></button>
@@ -238,8 +236,8 @@
 <div id="toast"></div>
 
 <footer>
-  <kbd>↑</kbd><kbd>↓</kbd> slice · <b>click</b> node = edit it · <b>click</b> unlabeled = add node · <kbd>r</kbd> remove mode · <kbd>c</kbd> ruler · <kbd>space</kbd> overlays · <kbd>o</kbd> outline ·
-  <kbd>k</kbd> keep · <kbd>⏎</kbd> done · <kbd>esc</kbd> back out / cancel · <kbd>u</kbd> undo · <kbd>n</kbd><kbd>p</kbd> candidates · <kbd>z</kbd> zoom in/out ·
-  <b>wheel</b> slice · <b>⌘wheel</b> zoom · <b>shift-drag</b> pan · <b>shift+move</b> jump · <b>double-click</b> enlarge · <kbd>s</kbd> save · <kbd>?</kbd> help
+  <kbd>[</kbd><kbd>]</kbd> tab · <kbd>n</kbd><kbd>p</kbd> next / prev unset cluster · <kbd>⏎</kbd> accept · <kbd>r</kbd> reject · <kbd>1</kbd>–<kbd>4</kbd> accept as that class ·
+  <kbd>b</kbd> paint · <kbd>e</kbd> erase · <kbd>esc</kbd> back · <kbd>u</kbd> undo · <kbd>↑</kbd><kbd>↓</kbd> slice · <kbd>space</kbd> overlays · <kbd>o</kbd> outline ·
+  <kbd>c</kbd> ruler · <kbd>z</kbd> zoom · <b>shift+move</b> jump · <b>double-click</b> enlarge · <kbd>s</kbd> save · <kbd>?</kbd> help
 </footer>
 <script type="module" src="./lnq-annotate.js"></script>

@@ -1,52 +1,45 @@
 /**
- * LNQ Annotate: review the four LNQ segmentations slice by slice and correct them.
+ * LNQ Annotate v2: a guided review of the four LNQ models' outputs, one model at a time
+ * (Steve and Tagwa, 2026-12-23/24; see web/annotate/review.ts for the model of a decision).
  *
- * Workflow (Steve, 2026-11-22):
- *   - A case opens on the four per-anatomy segmentations only (no probability display).
- *   - ↑/↓ step the axials slice by slice (PgUp/PgDn ×10) for careful review.
- *   - Click a segmented node  -> edit it: the extent slider re-thresholds it (limited only by the
- *     scan edge), paint / erase refine it, Remove node / Keep: true positive decide it.
- *   - Click an unlabelled spot -> the other views jump there and the node grows from the model with
- *     the strongest residual; the extent slider sets its threshold until it matches the node; paint
- *     / erase refine it; ⏎ returns to review. No residual there -> paint it and pick the anatomy.
- *   - Remove mode (r): a click removes a node as a false positive; a fused node is split along the
- *     probability valley and only the clicked part goes.
- *   - Large outputs: nodes at least the flag size (slider) are listed as possible false positives
- *     until the annotator keeps (true positive) or removes each one (2026-11-23: MED_LYMPH_087's
- *     4 L abdominopelvic conglomerate is real).
- *   - Candidates: node-sized connected components of the model probability at a selectable
- *     threshold whose Dice with the existing segmentation is <= 0.5 (missed or under-segmented
- *     nodes). Click one -> jump + the same extent editor at that threshold.
+ *   1. CT       read the scan with no overlays at all.
+ *   2. a tab per model (axillary, mediastinal, abdominopelvic, inguinal): the model's own
+ *      threshold; its clusters (connected regions above it, confluent nodes as one) outlined in
+ *      the slices and shown in 3D over the bones while the threshold is dragged; one list with
+ *      every cluster's volume and decision. Open one (list, a click in a view or in 3D, n / p):
+ *      its local threshold and paint / erase set its extent, then Accept, Reject (a false
+ *      positive) or accept as another class (1-4). Nothing is in the label until accepted.
+ *   3. Finish   every anatomy with nothing unset can be marked complete.
  *
- * Rendering uses SlicerLive's SliceRenderer (label overlay r8uint + palette; residual as an
- * optional foreground layer). URL: lnq-annotate.html?case=MED_LYMPH_087
+ * Kept from v1: the three linked slice views, marching ants, shift+move jump, double-click
+ * maximize, rulers, Esc one level at a time, worker case preparation + next-case prefetch, and
+ * the Chronicle save (one Annotation per anatomy). URL: lnq-annotate.html?case=MED_LYMPH_087
  */
 import { initDevice } from "@slicerlive/render/device.ts";
 import { SliceRenderer, type Orientation } from "@slicerlive/render/slice-renderer.ts";
 import { SliceInteractor } from "@slicerlive/render/slice-interactor.ts";
 import { attachSliceControls } from "@slicerlive/render/demos/slice-control.ts";
 import { drawCross } from "@slicerlive/render/demos/crosshair.ts";
-import { SceneRenderer } from "@slicerlive/render/scene-renderer.ts";
-import { ImageField } from "@slicerlive/render/fields.ts";
-import { attachCameraControls, framedCamera } from "@slicerlive/render/demos/camera-control.ts";
 import { patientToTextureFromIjkToRAS, volumeAABBFromIjkToRAS, type Vec3 } from "@slicerlive/render/mat4.ts";
 import { CT_PRESETS } from "./lnq-review-scene.ts";
-import { fetchTypedNrrd } from "./annotate/nrrd-typed.ts";
-import { ANAT_MASK, type Candidate2, CaseState, type LargeComp, type Meta, NEW, PREVIEW, REJ, SEL, type Vec3i } from "./annotate/case-state.ts";
-import { createCtTextureFromHalf, LabelTexture, ResidualTexture, takeChangedBox } from "./annotate/gpu-volumes.ts";
+import { CAND, CaseState, DECIDED, type Meta, PREVIEW, REJ, type Vec3i } from "./annotate/case-state.ts";
+import { createCtTextureFromHalf, LabelTexture, takeChangedBox } from "./annotate/gpu-volumes.ts";
 import { halfToFloat } from "./annotate/half.ts";
 import { openCase, type PrefetchState, prefetchCase, pruneCache } from "./annotate/prep-client.ts";
-import { codeOf, codeToSlider, fmtP, pLo, sliderToCode } from "./annotate/quant.ts";
+import { codeOf, codeToSlider, fmtP, pLo, SCALE, sliderToCode } from "./annotate/quant.ts";
 import { markupsJson, rejectedNrrd, segNrrd, sha256Hex } from "./annotate/writers.ts";
 import { type AnnotateConfig, getDoc, headAnnotation, putAnnotation, putBlob } from "./annotate/chronicle.ts";
 import { authFetch, authStats, whoAmI } from "./annotate/auth.ts";
 import { maskLoops } from "./annotate/contour.ts";
+import { addedCluster, type Cluster, ClusterEdit, type Lifted, Review, type ReviewDoc } from "./annotate/review.ts";
+import { View3D } from "./annotate/view3d.ts";
 
-const APP_VERSION = "0.2.0-prototype";
+const APP_VERSION = "2.0.0";
 const ORIENTS: Orientation[] = ["axial", "coronal", "sagittal"];
 const NORMAL_AXIS: Record<Orientation, 0 | 1 | 2> = { sagittal: 0, coronal: 1, axial: 2 };
 const TICKS = 1000;
 const SLIDER_LO_P = 1e-6;
+const LARGE_ML = 50;                  // a cluster this big gets a badge (it may be real: a bulky conglomerate)
 const $ = (id: string) => document.getElementById(id)!;
 const status = (m: string, err = false) => { const e = $("status"); e.textContent = m; e.style.color = err ? "#ff6b74" : "#9fb3d0"; };
 let toastTimer = 0;
@@ -54,21 +47,10 @@ const toast = (m: string) => {
   const t = $("toast"); t.textContent = m; t.classList.add("show");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 2800);
 };
-const hex = (c: number[]) => "#" + c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+const hex = (c: number[]) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
 const brighter = (c: number[]) => c.map((v) => v + (255 - v) * 0.55);
-
-/** Residual heat LUT (optional layer): black -> teal -> cyan -> white, a hue no anatomy uses. */
-function iceLUT(): Uint8Array {
-  const stops: [number, number, number][] = [[0, 30, 45], [0, 85, 130], [0, 170, 230], [110, 225, 255], [255, 255, 255]];
-  const lut = new Uint8Array(256 * 4);
-  for (let i = 1; i < 256; i++) {
-    const x = (i / 255) * (stops.length - 1), k = Math.min(Math.floor(x), stops.length - 2), f = x - k;
-    for (let c = 0; c < 3; c++) lut[i * 4 + c] = stops[k][c] + (stops[k + 1][c] - stops[k][c]) * f;
-    lut[i * 4 + 3] = 255;
-  }
-  return lut;
-}
-
+const fmtMl = (v: number) => v < 0.1 ? v.toFixed(3) : v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v).toString();
+const short = (a: string) => a === "abdominopelvic" ? "abd/pelvic" : a;
 
 /** A ruler: a line measured on one slice (both ends on the plane it was drawn in), with an
  *  optional name. Saved with the case (every save writes the whole list; the newest head wins). */
@@ -82,20 +64,17 @@ interface Ruler {
   created_by: string;
 }
 
-/** One node being edited. */
+/** The cluster being edited. */
 interface Edit {
-  kind: "new" | "paint" | "existing";
-  bit: number;          // anatomy the node belongs to
-  m: number;            // model slot whose probability sets the extent (-1: paint only)
-  seed: Vec3i;
+  ce: ClusterEdit;
+  c: Cluster;
+  lifted: Lifted | null;
+  /** The class it is accepted as by Accept (its model's, or what it already had). */
+  bit: number;
   ras: Vec3;
-  peak: number;         // model code at the seed (the extent can't exceed it)
-  code: number;         // current extent threshold
-  locked: boolean;      // after paint/erase the threshold no longer applies
-  source: "click" | "candidate" | "existing";
-  undoDepth: number;    // Cancel reverts to here
-  changed: boolean;
 }
+
+type Tab = "ct" | "finish" | number;     // a number: the anatomy bit of a model tab
 
 /** Header: who is signed in (and a sign-out link in production); view-only notice. */
 function showWho(me: { user: string; name: string; email?: string; devServer: boolean }, canWrite: boolean) {
@@ -143,62 +122,46 @@ async function main() {
   // The CT and the four models' probability codes, converted to what the viewer uses: read from
   // the browser's cache when already prepared (the previous case prepares this one in the
   // background), else downloaded and converted in parallel workers (annotate/prep-client.ts).
-  const preparing = openCase(caseId, cfg.payloadBase, meta, (m) => status(m));
-  preparing.catch(() => {});                       // awaited below
-  const seg0 = await fetchTypedNrrd(`${base}/${meta.seg0.file}`);
-  mark("seg0");
-  const prep = await preparing;
+  const prep = await openCase(caseId, cfg.payloadBase, meta, (m) => status(m));
   mark(prep.fromCache === 5 ? "prepared (cached)" : `prepare (${prep.fromCache}/5 cached)`);
   const models = [...meta.models].sort((a, b) => a.bit - b.bit);
-  const st = new CaseState(meta, seg0.data as Uint8Array, prep.sparse);
+  const n = meta.grid.dims[0] * meta.grid.dims[1] * meta.grid.dims[2];
+  // nothing is accepted until the annotator says so: the label volume starts empty
+  const st = new CaseState(meta, new Uint8Array(n), prep.sparse);
+  const rv = new Review(st, cfg.user);
   mark("case-state");
 
-  // previously saved work replaces the model's starting planes
+  // previously saved review (v2 only: the earlier tool's saves are left alone and not loaded)
   const complete = [false, false, false, false];
   const heads: (Record<string, unknown> | null)[] = [null, null, null, null];
   status("checking Chronicle for saved work…");
-  for (const m of models) {
-    const proj = cfg.projects[m.anatomy];
+  for (const md of models) {
+    const proj = cfg.projects[md.anatomy];
     if (!proj) continue;
-    const h = await headAnnotation(proj.project_id, caseId).catch(() => null);
-    heads[m.bit] = h;
-    if (!h) continue;
-    complete[m.bit] = !!h.complete;
-    if (h.cleared) st.muted[st.slotOf(m.bit)] = true;
-    if (h.notes && !($("notes") as HTMLTextAreaElement).value) ($("notes") as HTMLTextAreaElement).value = String(h.notes);
-    const segRef = h.seg_ref as { blob_id?: string; attachment?: string } | null;
-    const blob = segRef?.blob_id;
-    if (blob) {
-      const att = segRef?.attachment ?? `${caseId}_${m.anatomy}.seg.nrrd`;
-      const saved = await fetchTypedNrrd(`couch/${encodeURIComponent(blob)}/${encodeURIComponent(att)}`).catch(() => null);
-      if (saved && saved.data.length === st.n) {
-        const mask = 1 << m.bit, d = saved.data;
-        for (let i = 0; i < st.n; i++) {
-          const had = st.seg[i] & mask;
-          if (d[i]) st.seg[i] |= had ? mask : (mask | NEW);
-          else if (had) st.seg[i] &= ~mask;
-        }
-      }
+    heads[md.bit] = await headAnnotation(proj.project_id, caseId).catch(() => null);
+  }
+  const isV2 = (h: Record<string, unknown> | null) => !!h && (h.review as { schema?: number } | undefined)?.schema === 2;
+  for (const md of models) if (isV2(heads[md.bit])) complete[md.bit] = !!heads[md.bit]!.complete;
+  const oldSaves = heads.filter((h) => h && !isV2(h)).length;
+  // every save writes the WHOLE case's decisions into each anatomy it saves: the newest is authoritative
+  const latest = heads.filter(isV2).sort((a, b) => String(b!.created_at).localeCompare(String(a!.created_at)))[0] ?? null;
+  if (latest) {
+    const ref = latest.review_ref as { blob_id: string; attachment: string } | null;
+    if (ref?.blob_id) {
+      const r = await authFetch(`couch/${encodeURIComponent(ref.blob_id)}/${encodeURIComponent(ref.attachment)}`);
+      if (r.ok) rv.restore(await r.json() as ReviewDoc);
+      else status(`could not read the saved decisions (HTTP ${r.status})`, true);
     }
-    for (const n of (h.nodes as never[] | undefined) ?? []) st.nodes.push(n);
+    if (latest.notes) ($("notes") as HTMLTextAreaElement).value = String(latest.notes);
   }
-  // every save writes the WHOLE removed-false-positive mask (or null when there is none) into each
-  // anatomy it saves, so the newest head is authoritative -- falling back to an older head's mask
-  // would bring back removals that were restored since
-  const rejHead = heads.filter(Boolean).sort((a, b) => String(b!.created_at).localeCompare(String(a!.created_at)))[0];
-  if (rejHead && (rejHead.rejected_ref as { blob_id?: string } | null)?.blob_id) {
-    const rr = rejHead.rejected_ref as { blob_id: string; attachment?: string };
-    const rj = await fetchTypedNrrd(`couch/${encodeURIComponent(rr.blob_id)}/${encodeURIComponent(rr.attachment ?? `${caseId}_rejected.seg.nrrd`)}`).catch(() => null);
-    if (rj && rj.data.length === st.n) for (let i = 0; i < st.n; i++) if (rj.data[i]) st.seg[i] |= REJ;
-  }
-  // the rulers: the same rule (every save writes the whole list, so the newest head has it)
   const isVec3 = (p: unknown): p is Vec3 => Array.isArray(p) && p.length === 3 && p.every((x) => Number.isFinite(x));
-  const savedRulers: Ruler[] = ((rejHead?.rulers as unknown[] | undefined) ?? [])
+  const savedRulers: Ruler[] = ((latest?.rulers as unknown[] | undefined) ?? [])
     .filter((r): r is Ruler => !!r && typeof r === "object" && isVec3((r as Ruler).p1) && isVec3((r as Ruler).p2) && ORIENTS.includes((r as Ruler).plane))
     .map((r) => ({ n: +r.n || 0, name: String(r.name ?? "").slice(0, 60), p1: [...r.p1] as Vec3, p2: [...r.p2] as Vec3, plane: r.plane,
       created_at: String(r.created_at ?? ""), created_by: String(r.created_by ?? "") }));
   st.changedBoxes.length = 0;
-  st.log("open", { case: caseId, app_version: APP_VERSION, resumed: heads.some(Boolean) });
+  st.dirty.clear();
+  st.log("open", { case: caseId, app_version: APP_VERSION, resumed: !!latest, old_saves_ignored: oldSaves });
   mark("saved-work");
 
   if (prep.ct.dims.join() !== st.dims.join()) { status(`CT dims ${prep.ct.dims} != payload ${st.dims}`, true); return; }
@@ -209,13 +172,11 @@ async function main() {
   mark("gpu-init");
   const preferred = navigator.gpu.getPreferredCanvasFormat();
   const srgb = (preferred + "-srgb") as GPUTextureFormat;
-  const ctHalf = prep.ctHalf;                      // kept for the data probe's HU readout
+  const ctHalf = prep.ctHalf;                      // kept for the data probe's HU readout and the 3D view
   const ctTex = createCtTextureFromHalf(dev, ctHalf, st.dims);
   mark("gpu-ct");
   const labels = new LabelTexture(dev, st);
   mark("gpu-labels");
-  const resid = new ResidualTexture(dev, st);
-  mark("gpu-residual");
   const ijkToRAS = meta.grid.ijkToRAS;
   const p2t = patientToTextureFromIjkToRAS(ijkToRAS, st.dims as Vec3);
   const [rasLo, rasHi] = volumeAABBFromIjkToRAS(ijkToRAS, st.dims as Vec3);
@@ -227,7 +188,6 @@ async function main() {
   slice.setOverlayOpacity(0.35);
   slice.setOutlineOpacity(1.0);
   slice.setOutlineWidth(2);
-  slice.setLayerLUTs(null, iceLUT());
   slice.setWindowLevel(350, 40);
 
   // ── canvases ─────────────────────────────────────────────────────────────────
@@ -246,9 +206,9 @@ async function main() {
   };
 
   // ── geometry ─────────────────────────────────────────────────────────────────
-  const m = ijkToRAS;
-  const ijkToRas = (p: number[]): Vec3 => [0, 1, 2].map((r) => m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]) as Vec3;
-  const A = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
+  const m4 = ijkToRAS;
+  const ijkToRas = (p: number[]): Vec3 => [0, 1, 2].map((r) => m4[r * 4] * p[0] + m4[r * 4 + 1] * p[1] + m4[r * 4 + 2] * p[2] + m4[r * 4 + 3]) as Vec3;
+  const A = [[m4[0], m4[1], m4[2]], [m4[4], m4[5], m4[6]], [m4[8], m4[9], m4[10]]];
   const det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
   const inv = [
     [(A[1][1] * A[2][2] - A[1][2] * A[2][1]) / det, (A[0][2] * A[2][1] - A[0][1] * A[2][2]) / det, (A[0][1] * A[1][2] - A[0][2] * A[1][1]) / det],
@@ -256,7 +216,7 @@ async function main() {
     [(A[1][0] * A[2][1] - A[1][1] * A[2][0]) / det, (A[0][1] * A[2][0] - A[0][0] * A[2][1]) / det, (A[0][0] * A[1][1] - A[0][1] * A[1][0]) / det],
   ];
   const rasToIjkF = (r: Vec3): number[] => {
-    const d = [r[0] - m[3], r[1] - m[7], r[2] - m[11]];
+    const d = [r[0] - m4[3], r[1] - m4[7], r[2] - m4[11]];
     return [0, 1, 2].map((a) => inv[a][0] * d[0] + inv[a][1] * d[1] + inv[a][2] * d[2]);
   };
   const rasToIjk = (r: Vec3): Vec3i => rasToIjkF(r).map(Math.round) as Vec3i;
@@ -338,9 +298,8 @@ async function main() {
   const updateZoomBtn = () => { $("zoom-toggle").innerHTML = wholeSaved || isWhole() ? "Zoom in <kbd>z</kbd>" : "Whole scan <kbd>z</kbd>"; };
   const toggleWhole = () => {
     if (!wholeSaved && isWhole()) {
-      // zoom in on the node being edited, else the last focus, else the axial centre
-      const b = st.pending ? st.bbox(st.pending.voxels) : st.selection ? st.bbox(st.selection.voxels) : null;
-      const box = b ?? focusBox;
+      // zoom in on the cluster being edited, else the last focus, else the axial centre
+      const box = edit ? (edit.ce.extentBox ?? { lo: edit.c.lo, hi: edit.c.hi }) : focusBox;
       if (box) frameBox(box.lo, box.hi);
       else {
         const c = rasToIjk(slice.viewToRas("axial", off.axial, 0.5, 0.5, cssWH("axial")[0] / cssWH("axial")[1]));
@@ -360,35 +319,27 @@ async function main() {
   };
 
   // ── state ────────────────────────────────────────────────────────────────────
+  let tab: Tab = "ct";
   let edit: Edit | null = null;
   let brush: "none" | "paint" | "erase" = "none";
-  let activeBit = models.find((x) => x.anatomy === "mediastinal")?.bit ?? 1;   // default anatomy for paint-from-scratch
-  let candCode = codeOf(0.01);
-  let candList: Candidate2[] = [];
-  let candCur = -1;
-  let heatOn = false;
-  let removeMode = false;
+  let sphere = false;
+  let sortMode: "size" | "pos" = "size";
   let overlaysHidden = false;
+  let showOthers = false;
   let fillOpacity = 0.35;
   let activeView: Orientation = "axial";
   let unsaved = false;
-  /** Flag size: nodes at least this big are listed as possible false positives (per-viewer setting). */
-  let fpMl = 50;
-  try { const v = +(localStorage.getItem("lnqa.fpMl") ?? ""); if (v > 0) fpMl = v; } catch { /* storage blocked */ }
-  let largeList: LargeComp[] = [];
-  let largeCur = -1;
-  /** Residual display box not yet recomputed (only needed while the heat layer is on). */
-  let residStale: { lo: number[]; hi: number[] } | null = null;
-  /** Segmentations drawn as outlines only, no fill (per-viewer setting, o). */
+  /** Accepted clusters drawn as outlines only, no fill (per-viewer setting, o). */
   let outlineMode = false;
   try { outlineMode = localStorage.getItem("lnqa.outline") === "1"; } catch { /* storage blocked */ }
-  /** Where the last click landed: b paints a new node from there. */
+  try { sphere = localStorage.getItem("lnqa.sphere") === "1"; } catch { /* storage blocked */ }
+  /** Where the last click landed: b paints a new cluster from there. */
   let lastClick: { ijk: Vec3i; ras: Vec3 } | null = null;
   /** A shift+move jump: a cross at the point, for a moment, in every view it falls in. */
   let jumpMark: { ras: Vec3; until: number } | null = null;
   // rulers (c): drawn in ruler mode; an end or the line can be dragged in any mode but paint/erase
   const rulers: Ruler[] = savedRulers;
-  let rulerSeq = rulers.reduce((m, r) => Math.max(m, r.n), 0);
+  let rulerSeq = rulers.reduce((mx, r) => Math.max(mx, r.n), 0);
   let rulerMode = false;
   let rulersDirty = false;
   /** The ruler last drawn, moved or picked in the list: what Delete removes when none is hovered. */
@@ -396,23 +347,18 @@ async function main() {
   let rulerDraw: { o: Orientation; p1: Vec3; p2: Vec3; x0: number; y0: number; far: number } | null = null;
   let rulerEdit: { o: Orientation; n: number; end: 0 | 1 | 2; p1: Vec3; p2: Vec3; moved: boolean; from?: { at: Vec3; p1: Vec3; p2: Vec3 } } | null = null;
   let rulerHover: { o: Orientation; n: number; end: 0 | 1 | 2 } | null = null;
-  /** This press belongs to a ruler (drawing one, or dragging one): it is not a click on a node. */
+  /** This press belongs to a ruler (drawing one, or dragging one): it is not a click on a cluster. */
   let rulerConsumed = false;
 
+  const modelTabs = models.map((md) => md.bit);
+  const slotNow = () => typeof tab === "number" ? st.slotOf(tab) : -1;
+  const anatName = (bit: number) => models[st.slotOf(bit)].anatomy;
+  const anatColor = (bit: number) => models[st.slotOf(bit)].color;
+
   // ── drawing ──────────────────────────────────────────────────────────────────
-  const staleResid = (b: { lo: number[]; hi: number[] }) => {
-    residStale = residStale ? { lo: residStale.lo.map((v, a) => Math.min(v, b.lo[a])), hi: residStale.hi.map((v, a) => Math.max(v, b.hi[a])) } : b;
-  };
-  const flushResid = () => { if (heatOn && residStale) { resid.update(residStale.lo, residStale.hi); residStale = null; } };
-  const residAll = () => { staleResid({ lo: [0, 0, 0], hi: st.dims.map((d) => d - 1) }); flushResid(); };
   const syncGpu = () => {
     const b = takeChangedBox(st);
-    if (!b) return;
-    labels.upload(b.lo, b.hi);
-    // the residual display is masked by the labels: recompute it only when they changed, and only
-    // while it is shown (a 4 L node's re-threshold must not recompute 4 models' residual every tick)
-    if (st.residDirty) { staleResid(b); st.residDirty = false; }
-    flushResid();
+    if (b) labels.upload(b.lo, b.hi);
   };
   const sliceIndex = (o: Orientation) => {
     const [w, h] = cssWH(o);
@@ -423,10 +369,11 @@ async function main() {
     if (c.width !== g.width || c.height !== g.height) { c.width = g.width; c.height = g.height; }
     const ctx = c.getContext("2d")!;
     ctx.clearRect(0, 0, c.width, c.height);
-    const k = sliceIndex(o), n = st.dims[NORMAL_AXIS[o]];
-    $("l-" + o).textContent = `${o} ${Math.min(n, Math.max(1, k + 1))} / ${n}`;
-    if (!overlaysHidden) {
-      if (edit && brush === "none") {         // where the node being edited is, in every view
+    const k = sliceIndex(o), nk = st.dims[NORMAL_AXIS[o]];
+    $("l-" + o).textContent = `${o} ${Math.min(nk, Math.max(1, k + 1))} / ${nk}`;
+    if (!overlaysHidden && typeof tab === "number") {
+      drawCand(o, ctx, c.width, c.height);
+      if (edit && brush === "none") {         // where the cluster being edited is, in every view
         const p = slice.rasToView(o, off[o], edit.ras, c.width / c.height);
         drawCross(ctx, p.u * c.width, p.v * c.height, { color: "rgba(255,255,255,0.85)", size: 14, gap: 7 });
       }
@@ -437,25 +384,15 @@ async function main() {
     drawRulers(o, ctx, c.width, c.height);
   };
 
-  // ── marching ants: the extent being set (a new node's, or an existing node's new threshold) ──
-  // The node's original extent stays in its own colour (LabelTexture.adjusting); the extent the
-  // slider sets is outlined by black-and-white dashes that crawl along it, in every view.
-  type Ants = { g: unknown; k: number; a: number; a1: number; a2: number; lo1: number; lo2: number; loops: number[][] };
-  const antsCache: Partial<Record<Orientation, Ants | null>> = {};
-  let antsBox: { g: unknown; lo: Vec3i; hi: Vec3i } | null = null;
-  let antsPhase = 0, antsTimer = 0;
-  const antsOf = (o: Orientation): Ants | null => {
-    const g = st.pending;
-    if (!g || !g.count) return null;
+  // ── outlines on a slice: the unset clusters (CAND), and the extent being edited (ants) ──────
+  type Loops = { key: unknown; k: number; a: number; a1: number; a2: number; lo1: number; lo2: number; loops: number[][] };
+  /** Loops of `bit` on view o's slice over a box (cached until the key or the slice changes). */
+  const loopsOf = (o: Orientation, cache: Partial<Record<Orientation, Loops | null>>, key: unknown, box: { lo: Vec3i; hi: Vec3i } | null, bit: number): Loops | null => {
+    if (!box) return null;
     const a = NORMAL_AXIS[o], k = sliceIndex(o);
-    const c = antsCache[o];
-    if (c && c.g === g && c.k === k) return c;
-    if (!antsBox || antsBox.g !== g) {
-      const b = st.bbox(g.voxels);
-      if (!b) return null;
-      antsBox = { g, lo: b.lo, hi: b.hi };
-    }
-    const { lo, hi } = antsBox;
+    const c = cache[o];
+    if (c && c.key === key && c.k === k) return c;
+    const { lo, hi } = box;
     const a1 = ((a + 1) % 3) as 0 | 1 | 2, a2 = ((a + 2) % 3) as 0 | 1 | 2;
     let loops: number[][] = [];
     if (k >= lo[a] && k <= hi[a]) {
@@ -465,21 +402,19 @@ async function main() {
       const mask = new Uint8Array(w * h);
       for (let y = 0; y < h; y++) {
         const row = base + y * stride[a2];
-        for (let x = 0; x < w; x++) if (st.seg[row + x * stride[a1]] & PREVIEW) mask[y * w + x] = 1;
+        for (let x = 0; x < w; x++) if (st.seg[row + x * stride[a1]] & bit) mask[y * w + x] = 1;
       }
       loops = maskLoops(mask, w, h);
     }
-    const res: Ants = { g, k, a, a1, a2, lo1: lo[a1], lo2: lo[a2], loops };
-    antsCache[o] = res;
+    const res: Loops = { key, k, a, a1, a2, lo1: lo[a1], lo2: lo[a2], loops };
+    cache[o] = res;
     return res;
   };
-  const drawAnts = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
-    const c = antsOf(o);
-    if (!c || !c.loops.length) return;
+  const pathOf = (o: Orientation, c: Loops, W: number, H: number) => {
     // the slice plane maps voxel-corner coordinates to the screen affinely: three points give it
-    const at = (cx: number, cy: number) => {
+    const at = (px: number, py: number) => {
       const p = [0, 0, 0];
-      p[c.a] = c.k; p[c.a1] = c.lo1 + cx - 0.5; p[c.a2] = c.lo2 + cy - 0.5;
+      p[c.a] = c.k; p[c.a1] = c.lo1 + px - 0.5; p[c.a2] = c.lo2 + py - 0.5;
       const q = slice.rasToView(o, off[o], ijkToRas(p), W / H);
       return [q.u * W, q.v * H];
     };
@@ -493,7 +428,43 @@ async function main() {
       }
       path.closePath();
     }
-    const dpr = W / Math.max(1, ov[o].clientWidth);
+    return path;
+  };
+  // the unset clusters of the current tab: the model's colour, a dark halo under it
+  const candCache: Partial<Record<Orientation, Loops | null>> = {};
+  let candStamp = 0;
+  let candBox: { lo: Vec3i; hi: Vec3i } | null = null;
+  const refreshCand = () => {
+    const m = slotNow();
+    rv.showCand(m);
+    candStamp++;
+    candBox = null;
+    if (m >= 0) for (const c of rv.unset(m).list) {
+      candBox = candBox ? { lo: candBox.lo.map((v, a) => Math.min(v, c.lo[a])) as Vec3i, hi: candBox.hi.map((v, a) => Math.max(v, c.hi[a])) as Vec3i }
+        : { lo: [...c.lo] as Vec3i, hi: [...c.hi] as Vec3i };
+    }
+  };
+  const drawCand = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
+    if (typeof tab !== "number") return;
+    const c = loopsOf(o, candCache, candStamp, candBox, CAND);
+    if (!c || !c.loops.length) return;
+    const path = pathOf(o, c, W, H), dpr = W / Math.max(1, ov[o].clientWidth);
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3.2 * dpr; ctx.strokeStyle = "rgba(0,0,0,0.65)"; ctx.stroke(path);
+    ctx.lineWidth = 1.6 * dpr; ctx.strokeStyle = hex(brighter(anatColor(tab))); ctx.stroke(path);
+    ctx.restore();
+  };
+  // marching ants: the extent of the cluster being edited
+  const antsCache: Partial<Record<Orientation, Loops | null>> = {};
+  let antsPhase = 0, antsTimer = 0;
+  const antsKey = () => edit ? `${edit.c.key}:${st.pending ? st.pending.count : 0}:${editStamp}` : null;
+  let editStamp = 0;
+  const antsOf = (o: Orientation) => edit ? loopsOf(o, antsCache, antsKey(), edit.ce.extentBox, PREVIEW) : null;
+  const drawAnts = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
+    const c = antsOf(o);
+    if (!c || !c.loops.length) return;
+    const path = pathOf(o, c, W, H), dpr = W / Math.max(1, ov[o].clientWidth);
     ctx.save();
     ctx.lineJoin = "miter";
     ctx.lineWidth = 1.75 * dpr;
@@ -504,7 +475,7 @@ async function main() {
     if (!antsTimer) antsTimer = setInterval(tickAnts, 80);
   };
   const tickAnts = () => {
-    if (!st.pending || !edit || overlaysHidden || document.hidden) { clearInterval(antsTimer); antsTimer = 0; return; }
+    if (!edit || overlaysHidden || document.hidden) { clearInterval(antsTimer); antsTimer = 0; return; }
     antsPhase = (antsPhase + 1) % 10;
     for (const o of ORIENTS) if (shown(o)) drawOverlay(o);
   };
@@ -512,13 +483,13 @@ async function main() {
   // ── jump: shift+move (no button) over a view or the 3D view moves the slices there ──────────
   const drawJump = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
     if (!jumpMark || performance.now() > jumpMark.until) return;
-    const q = slice.rasToView(o, off[o], jumpMark.ras, W / H);
-    if (q.u < 0 || q.u > 1 || q.v < 0 || q.v > 1) return;
-    drawCross(ctx, q.u * W, q.v * H, { color: "#5fd3ff", size: 16, gap: 5 });
+    const qq = slice.rasToView(o, off[o], jumpMark.ras, W / H);
+    if (qq.u < 0 || qq.u > 1 || qq.v < 0 || qq.v > 1) return;
+    drawCross(ctx, qq.u * W, qq.v * H, { color: "#5fd3ff", size: 16, gap: 5 });
   };
   const offscreen = (o: Orientation, ras: Vec3) => {
-    const [w, h] = cssWH(o), q = slice.rasToView(o, off[o], ras, w / h);
-    return q.u < 0.04 || q.u > 0.96 || q.v < 0.04 || q.v > 0.96;
+    const [w, h] = cssWH(o), qq = slice.rasToView(o, off[o], ras, w / h);
+    return qq.u < 0.04 || qq.u > 0.96 || qq.v < 0.04 || qq.v > 0.96;
   };
   let jumpLogged = 0, jumpClear = 0;
   /** Move the slices to a point: every view for a 3D pick, the other views for a slice view. */
@@ -548,7 +519,7 @@ async function main() {
   const drawRulers = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
     if (!rulers.length && !(rulerDraw && rulerDraw.o === o)) return;
     const dpr = W / Math.max(1, ov[o].clientWidth);
-    const at = (p: Vec3) => { const q = slice.rasToView(o, off[o], p, W / H); return [q.u * W, q.v * H] as const; };
+    const at = (p: Vec3) => { const qq = slice.rasToView(o, off[o], p, W / H); return [qq.u * W, qq.v * H] as const; };
     ctx.save();
     ctx.lineCap = "round";
     ctx.font = `600 ${12.5 * dpr}px ui-monospace, SFMono-Regular, Menlo, monospace`;
@@ -601,8 +572,8 @@ async function main() {
     for (const r of rulers) {
       if (!rulerVisible(o, r)) continue;
       const a = slice.rasToView(o, off[o], r.p1, w / h), b = slice.rasToView(o, off[o], r.p2, w / h);
-      for (const [end, q] of [[1, a], [2, b]] as const) {
-        const d = Math.hypot(q.u * w - px, q.v * h - py);
+      for (const [end, qq] of [[1, a], [2, b]] as const) {
+        const d = Math.hypot(qq.u * w - px, qq.v * h - py);
         if (d <= bestD) { bestD = d; best = { n: r.n, end }; }
       }
       const ax = a.u * w, ay = a.v * h, bx = b.u * w, by = b.v * h, L2 = (bx - ax) ** 2 + (by - ay) ** 2;
@@ -621,363 +592,489 @@ async function main() {
   let rafPending = 0;
   const drawAll = () => {
     if (rafPending) return;
-    rafPending = requestAnimationFrame(() => { rafPending = 0; syncGpu(); for (const o of ORIENTS) if (shown(o)) drawSlice(o); draw3d(); });
+    rafPending = requestAnimationFrame(() => {
+      rafPending = 0; syncGpu();
+      if (fill3dPending) { fill3dPending = false; fill3dNow(); }
+      for (const o of ORIENTS) if (shown(o)) drawSlice(o);
+      view3d.render();
+    });
   };
 
-  // ── 3D node preview ──────────────────────────────────────────────────────────
+  // ── 3D: bones + the current model's clusters ─────────────────────────────────
   const c3 = $("c3d") as HTMLCanvasElement;
-  const cx3 = c3.getContext("webgpu") as GPUCanvasContext;
-  cx3.configure({ device: dev, format: preferred, viewFormats: [srgb], alphaMode: "opaque" });
-  const scene = new SceneRenderer(gpu, srgb);
-  let field: ImageField | null = null;
-  /** The 3D view's crop of the label volume: box origin, sampled dims and sampling stride (1 for
-   *  node-sized boxes; >1 only for a huge node so the WHOLE node is always shown, never clipped). */
-  let crop: { lo: Vec3i; dims: Vec3i; stride: number } | null = null;
-  const cam = framedCamera([0, 0, 0], 20);
-  attachCameraControls(c3, cam, { onChange: () => draw3d() });
-  // shift+move (no button): the slices jump to the point under the pointer on the 3D surface
-  // (Slicer's volume pick: where the ray's opacity reaches 50 %). One pick at a time, always the
-  // latest pointer position.
+  const view3d = new View3D(gpu, srgb, c3, st, ctHalf, () => drawAll());
+  mark("3d");
+  let fill3dPending = false;
+  const fill3d = () => { fill3dPending = true; drawAll(); };
+  const fill3dNow = () => {
+    const m = slotNow();
+    if (m < 0 || typeof tab !== "number") return;
+    const bit = tab;
+    const unset = rv.unset(m).list.filter((c) => !edit || c.key !== edit.c.key).map((c) => c.voxels);
+    const acc = rv.decided.filter((c) => c.status === "accepted" && c.anatomy === bit).map((c) => c.voxels);
+    const ed = edit ? (edit.ce.edited ? edit.ce.voxels() : st.pending?.voxels ?? null) : null;
+    view3d.fill(unset, acc, ed);
+  };
+  const setModel3d = () => {
+    const m = slotNow();
+    if (m < 0 || typeof tab !== "number") { view3d.setModel(-1, [0, 0, 0]); return; }
+    const bit = tab;
+    let extra: { lo: Vec3i; hi: Vec3i } | null = null;
+    for (const c of rv.decided) if (c.anatomy === bit) {
+      extra = extra ? { lo: extra.lo.map((v, a) => Math.min(v, c.lo[a])) as Vec3i, hi: extra.hi.map((v, a) => Math.max(v, c.hi[a])) as Vec3i } : { lo: c.lo, hi: c.hi };
+    }
+    view3d.setModel(m, anatColor(bit), extra);
+    fill3d();
+  };
+  // click (a press without a drag) in 3D: open the cluster under the pointer; shift+move: jump there
   let picking = false, pickNext: [number, number] | null = null;
-  const pick3d = async (u: number, v: number) => {
+  const pick3dJump = async (u: number, v: number) => {
     if (picking) { pickNext = [u, v]; return; }
     picking = true;
     try {
-      const p = await scene.pick(u, v);
-      if (p && edit) jumpSlices(p, "3d");
+      const p = await view3d.pick(u, v);
+      if (p) jumpSlices(p, "3d");
     } catch (err) { console.warn("3D pick failed", err); }
     finally {
       picking = false;
-      if (pickNext) { const [a, b] = pickNext; pickNext = null; void pick3d(a, b); }
+      if (pickNext) { const [a, b] = pickNext; pickNext = null; void pick3dJump(a, b); }
     }
   };
-  c3.addEventListener("pointermove", (e) => {
-    if (!e.shiftKey || e.buttons !== 0 || !edit || !field) return;
-    const r = c3.getBoundingClientRect();
-    void pick3d((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  /** The cluster of the current tab nearest a 3D point (its box, padded by 3 mm, contains it). */
+  const clusterNear = (p: Vec3): Cluster | null => {
+    if (typeof tab !== "number") return null;
+    const f = rasToIjkF(p), pad = st.spacing.map((s) => 3 / s);
+    const t = rv.tab(tab);
+    let best: Cluster | null = null, bv = Infinity;
+    for (const c of [...t.unset, ...t.decided]) {
+      if ([0, 1, 2].some((a) => f[a] < c.lo[a] - pad[a] || f[a] > c.hi[a] + pad[a])) continue;
+      const vol = (c.hi[0] - c.lo[0] + 1) * (c.hi[1] - c.lo[1] + 1) * (c.hi[2] - c.lo[2] + 1);
+      if (vol < bv) { bv = vol; best = c; }
+    }
+    return best;
+  };
+  let down3d: { x: number; y: number; t: number } | null = null, click3dTimer = 0;
+  c3.addEventListener("pointerdown", (e) => { if (e.button === 0 && !e.shiftKey) down3d = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+  c3.addEventListener("pointerup", (e) => {
+    const d = down3d; down3d = null;
+    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4 || performance.now() - d.t > 600) return;
+    const r = c3.getBoundingClientRect(), u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
+    clearTimeout(click3dTimer);
+    click3dTimer = setTimeout(async () => {
+      const p = await view3d.pick(u, v).catch(() => null);
+      const c = p ? clusterNear(p) : null;
+      if (c) openCluster(c);
+      else if (p) jumpSlices(p, "3d");
+    }, 360);
   });
-  c3.addEventListener("dblclick", (e) => { e.preventDefault(); setMax3d(!max3d); });
-  const lut3d = (rgb: number[]) => {
-    const l = new Uint8Array(256 * 4);
-    for (let i = 0; i < 256; i++) {
-      const o = i * 4;
-      if (i >= 170) { l[o] = rgb[0]; l[o + 1] = rgb[1]; l[o + 2] = rgb[2]; l[o + 3] = 230; }
-      else if (i >= 60) { l[o] = 140; l[o + 1] = 150; l[o + 2] = 170; l[o + 3] = 22; }
-    }
-    return l;
+  c3.addEventListener("pointermove", (e) => {
+    if (!e.shiftKey || e.buttons !== 0) return;
+    const r = c3.getBoundingClientRect();
+    void pick3dJump((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  });
+  c3.addEventListener("dblclick", (e) => { e.preventDefault(); clearTimeout(click3dTimer); setMax3d(!max3d); });
+  ($("bone") as HTMLInputElement).oninput = (e) => {
+    const v = +(e.target as HTMLInputElement).value;
+    $("bone-v").textContent = `${v} HU`;
+    view3d.setBoneHu(v);
   };
-  const fill3d = () => {
-    if (!crop || !field || !edit) return;
-    // the node outgrew the 3D crop: rebuild it around the whole node (no clipped edges in 3D either)
-    const nb = nodeBox();
-    if (nb && [0, 1, 2].some((a) => nb.lo[a] < crop!.lo[a] || nb.hi[a] > crop!.lo[a] + (crop!.dims[a] - 1) * crop!.stride)) {
-      focus3d(edit.seed, anatColor(edit.bit));
+  ($("bone") as HTMLInputElement).onchange = (e) => { st.log("bone-hu", { hu: +(e.target as HTMLInputElement).value }); (e.target as HTMLElement).blur(); };
+
+  // ── tabs ─────────────────────────────────────────────────────────────────────
+  const tabOrder: Tab[] = ["ct", ...modelTabs, "finish"];
+  const tabName = (t: Tab) => {
+    if (t === "ct") return "CT";
+    if (t === "finish") return "Finish";
+    const a = short(anatName(t));
+    return a[0].toUpperCase() + a.slice(1);
+  };
+  const renderTabs = () => {
+    const nav = $("tabs");
+    nav.innerHTML = "";
+    for (const t of tabOrder) {
+      const b = document.createElement("button");
+      b.classList.toggle("cur", t === tab);
+      let count = "";
+      if (typeof t === "number") {
+        const pg = rv.progress(t);
+        if (complete[t] && pg.unset > 0) { complete[t] = false; st.dirty.add(t); }
+        count = pg.total ? `${pg.decided}/${pg.total}${complete[t] ? " ✓" : ""}` : complete[t] ? "none ✓" : "none";
+        b.classList.toggle("done", pg.unset === 0);
+        b.innerHTML = `<span class="tn"><span class="sw" style="background:${hex(anatColor(t))}"></span> ${tabName(t)}</span><span class="tc">${count}</span>`;
+        b.title = `${anatName(t)}: ${pg.decided} decided, ${pg.unset} unset`;
+      } else {
+        b.innerHTML = `<span class="tn">${t === "ct" ? "1 · CT" : "Finish"}</span><span class="tc">${t === "ct" ? "read the scan" : modelTabs.every((x) => complete[x]) ? "complete ✓" : ""}</span>`;
+      }
+      b.onclick = () => { b.blur(); setTab(t); };
+      nav.appendChild(b);
+    }
+    const tot = modelTabs.map((t) => rv.progress(t)).reduce((a, p) => ({ d: a.d + p.decided, u: a.u + p.unset }), { d: 0, u: 0 });
+    $("progress").textContent = `${tot.d} decided · ${tot.u} unset`;
+  };
+  const setTab = (t: Tab) => {
+    if (t === tab) return;
+    if (edit && !leaveEdit()) return;
+    if (rulerMode) setRulerMode(false);
+    tab = t;
+    st.log("tab", { tab: typeof t === "number" ? anatName(t) : t });
+    applyTabDisplay();
+  };
+  /** What the views show for the current tab: the CT alone, one model, or every class. */
+  const applyTabDisplay = () => {
+    for (let b = 0; b < 4; b++) labels.visible[b] = tab === "finish" || (typeof tab === "number" && (b === tab || showOthers));
+    labels.writePalette();
+    for (const id of ["pane-ct", "pane-model", "pane-finish"]) $(id).classList.toggle("cur", id === (tab === "ct" ? "pane-ct" : tab === "finish" ? "pane-finish" : "pane-model"));
+    refreshCand();
+    setModel3d();
+    if (typeof tab === "number") thrSlider.value = String(codeToSlider(rv.thr[st.slotOf(tab)], TICKS, SLIDER_LO_P));
+    renderPanel();
+    drawAll();
+  };
+  const renderPanel = () => {
+    renderTabs();
+    if (typeof tab === "number") renderModelPane();
+    else if (tab === "finish") renderFinish();
+    renderEdit();
+  };
+
+  // ── a model tab: threshold, floor, the cluster list ──────────────────────────
+  const thrSlider = $("thr") as HTMLInputElement;
+  thrSlider.max = String(TICKS);
+  const renderModelPane = () => {
+    if (typeof tab !== "number") return;
+    const bit = tab, m = st.slotOf(bit), md = models[m];
+    $("m-title").innerHTML = `<span class="sw" style="background:${hex(md.color)};width:14px;height:14px"></span> ${tabName(bit)}
+      <span class="muted" style="font-weight:400">model ${md.model}</span>`;
+    $("thr-v").textContent = `p ≥ ${fmtP(pLo(rv.thr[m]))}`;
+    const u = rv.unset(m), t = rv.tab(bit);
+    $("thr-n").textContent = `${u.list.length} unset · ${t.decided.length} decided` + (u.hidden ? ` · ${u.hidden} smaller not listed` : "");
+    ($("floor") as HTMLInputElement).value = String(rv.floorMl);
+    const nextT = tabOrder[tabOrder.indexOf(tab) + 1];
+    $("b-next-tab").textContent = `Next: ${tabName(nextT)} ▸`;
+    ($("b-accept-rest") as HTMLButtonElement).disabled = !u.list.length;
+    $("b-accept-rest").textContent = u.list.length ? `Accept the rest (${u.list.length})` : "Accept the rest";
+    const cb = $("b-complete") as HTMLButtonElement;
+    cb.disabled = u.list.length > 0;
+    cb.classList.toggle("on", complete[bit]);
+    cb.textContent = complete[bit] ? "Complete ✓" : "Mark complete";
+    cb.title = u.list.length ? `${u.list.length} cluster${u.list.length > 1 ? "s" : ""} still unset` : "every cluster of this model is decided";
+    renderList();
+  };
+  /** The tab's rows: every cluster, decided or not, in the list order. */
+  const rowsOf = (bit: number): Cluster[] => {
+    const t = rv.tab(bit);
+    const all = [...t.decided, ...t.unset];
+    if (sortMode === "size") all.sort((a, b) => b.voxels.length - a.voxels.length || a.peakIdx - b.peakIdx);
+    else {
+      const s = (c: Cluster) => ijkToRas(st.ijkOf(c.peakIdx))[2];
+      all.sort((a, b) => s(b) - s(a));
+    }
+    return all;
+  };
+  const chipOf = (c: Cluster, bit: number) => {
+    const slot = st.slotOf(bit);
+    if (c.status === "unset") return `<span class="st-unset">○ unset</span>`;
+    if (c.status === "rejected") return `<span class="st-rej" title="rejected: a false positive">✗ rejected</span>`;
+    if (c.anatomy !== bit) return `<span class="st-to">→ ${short(anatName(c.anatomy))}</span>`;
+    if (c.model >= 0 && c.model !== slot) return `<span class="st-acc">✓ from ${short(models[c.model].anatomy)}</span>`;
+    return `<span class="st-acc">✓ accepted</span>`;
+  };
+  const renderList = () => {
+    if (typeof tab !== "number") return;
+    const bit = tab, body = $("c-body");
+    const rows = rowsOf(bit);
+    body.innerHTML = "";
+    if (!rows.length) {
+      body.innerHTML = `<tr><td class="muted" style="border:0">No clusters at this threshold${rv.unset(st.slotOf(bit)).hidden ? " (only ones smaller than the floor)" : ""}.
+        Lower the threshold to look for more, or click a missed node in a view (<kbd>b</kbd> paints one).</td></tr>`;
       return;
     }
-    const [bx, by, bz] = crop.dims, sd = crop.stride, out = new Uint8Array(bx * by * bz);
-    // while re-thresholding an existing node, its PREVIEW is the node (SEL alone = being dropped)
-    const adj = labels.adjusting;
-    const nodeMask = (1 << edit.bit) | PREVIEW | SEL;
-    const [dx, dy] = st.dims, [lx, ly, lz] = crop.lo;
-    for (let z = 0; z < bz; z++) for (let y = 0; y < by; y++) {
-      const row = ((lz + z * sd) * dy + (ly + y * sd)) * dx + lx, o = (z * by + y) * bx;
-      for (let x = 0; x < bx; x++) {
-        const v = st.seg[row + x * sd];
-        const inNode = adj ? (v & PREVIEW) !== 0 : (v & nodeMask) !== 0;
-        out[o + x] = inNode ? 255 : (v & ANAT_MASK) && !(adj && (v & SEL)) ? 120 : 0;
-      }
-    }
-    field.updateSlab(0, out, bz);
-  };
-  /** The node's bbox for the 3D view (the preview while one is shown). */
-  const nodeBox = () => {
-    const vox = st.pending && st.pending.count ? st.pending.voxels : st.selection ? st.selection.voxels : null;
-    if (!vox || !vox.length) return null;
-    return st.bbox(vox);           // tight (a grow's own box can be its search window)
-  };
-  const focus3d = (center: Vec3i, color: number[]) => {
-    const nb = nodeBox();
-    const half = st.spacing.map((s) => Math.ceil(36 / s));
-    const pad = st.spacing.map((s) => Math.ceil(15 / s));
-    const lo = center.map((c, a) => Math.max(0, Math.min(c - half[a], nb ? nb.lo[a] - pad[a] : c))) as Vec3i;
-    const hi = center.map((c, a) => Math.min(st.dims[a] - 1, Math.max(c + half[a], nb ? nb.hi[a] + pad[a] : c))) as Vec3i;
-    const full = [0, 1, 2].map((a) => hi[a] - lo[a] + 1);
-    // the crop is refilled on every slider tick: sample a huge node (keeping all of it in view)
-    const stride = Math.max(1, Math.ceil(Math.cbrt((full[0] * full[1] * full[2]) / 6e6)));
-    const dims = full.map((d) => Math.ceil(d / stride)) as Vec3i;
-    crop = { lo, dims, stride };
-    const sub = [...m];
-    for (let r = 0; r < 3; r++) {
-      sub[r * 4 + 3] = m[r * 4] * lo[0] + m[r * 4 + 1] * lo[1] + m[r * 4 + 2] * lo[2] + m[r * 4 + 3];
-      for (let c = 0; c < 3; c++) sub[r * 4 + c] = m[r * 4 + c] * stride;
-    }
-    field?.destroy();
-    field = new ImageField(dev, new Uint8Array(dims[0] * dims[1] * dims[2]), dims as Vec3, st.spacing.map((v) => v * stride) as Vec3, lut3d(color), {
-      clim: [0, 255], ijkToRAS: sub, opacityUnitDistance: Math.min(...st.spacing), shade: [0.3, 0.7, 0.4, 24],
+    rows.slice(0, 400).forEach((c) => {
+      const tr = document.createElement("tr");
+      tr.dataset.key = c.key;
+      tr.classList.toggle("cur", !!edit && edit.c.key === c.key);
+      const ml = rv.ml(c);
+      const flags = [ml >= LARGE_ML ? "≥50 mL" : "", c.edited ? "edited" : "", c.added ? "added" : "", c.bulk ? "bulk" : "", c.local ? "local thr" : ""].filter(Boolean).join(" · ");
+      tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""} — click to open`;
+      tr.innerHTML = `<td class="muted">${c.id ? `#${c.id}` : "·"}</td><td>${chipOf(c, bit)}</td>
+        <td style="text-align:right">${fmtMl(ml)} mL</td>
+        <td class="flag">${flags}</td>
+        <td style="text-align:right"><button data-acc title="accept">✓</button> <button data-rej title="reject: a false positive">✗</button></td>`;
+      tr.onclick = (ev) => { if (!(ev.target as HTMLElement).closest("button")) openCluster(c); };
+      (tr.querySelector("button[data-acc]") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); quickDecide(c, "accepted"); };
+      (tr.querySelector("button[data-rej]") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); quickDecide(c, "rejected"); };
+      body.appendChild(tr);
     });
-    scene.build([field]);
-    scene.setBackground(0.02, 0.03, 0.05);
-    // frame the camera on the whole node (or the seed), so nothing is clipped by the near plane
-    const fb = nb ?? { lo: center, hi: center };
-    const cRas = ijkToRas([0, 1, 2].map((a) => (fb.lo[a] + fb.hi[a]) / 2));
-    const radius = Math.max(15, 0.5 * Math.hypot(...[0, 1, 2].map((a) => (fb.hi[a] - fb.lo[a] + 1) * st.spacing[a])));
-    const fc = framedCamera(cRas, radius);
-    cam.position = fc.position; cam.focalPoint = fc.focalPoint; cam.viewUp = fc.viewUp;
-    fill3d();
+    if (rows.length > 400) body.insertAdjacentHTML("beforeend", `<tr><td colspan="5" class="muted">… ${rows.length - 400} more (raise the threshold)</td></tr>`);
+    scrollToCur();
   };
-  const draw3d = () => {
-    if (!edit || !field) return;
-    fit(c3);
-    scene.setCamera(cam.position, cam.focalPoint, cam.viewUp, cam.viewAngle, c3.width, c3.height);
-    scene.renderToView(cx3.getCurrentTexture().createView({ format: srgb }), c3.width, c3.height);
+  const scrollToCur = () => {
+    const row = document.querySelector("#c-body tr.cur") as HTMLElement | null, list = $("clist");
+    if (row && (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)) {
+      list.scrollTop = row.offsetTop - list.clientHeight / 3;
+    }
   };
+  // one recompute at a time, always at the slider's LATEST value
+  let recomputeBusy = false, recomputeAgain = false;
+  const recompute = () => {
+    if (recomputeBusy) { recomputeAgain = true; return; }
+    recomputeBusy = true;
+    setTimeout(() => {
+      refreshCand(); renderModelPane(); renderTabs(); fill3d(); drawAll();
+      recomputeBusy = false;
+      if (recomputeAgain) { recomputeAgain = false; recompute(); }
+    }, 0);
+  };
+  thrSlider.addEventListener("input", () => {
+    if (typeof tab !== "number") return;
+    rv.thr[st.slotOf(tab)] = sliderToCode(+thrSlider.value, TICKS, SLIDER_LO_P);
+    $("thr-v").textContent = `p ≥ ${fmtP(pLo(rv.thr[st.slotOf(tab)]))}`;
+    recompute();
+  });
+  thrSlider.addEventListener("change", () => {
+    if (typeof tab !== "number") return;
+    const m = st.slotOf(tab);
+    st.log("threshold", { anatomy: anatName(tab), code: rv.thr[m], p: pLo(rv.thr[m]) });
+    st.dirty.add(tab); markUnsaved(); thrSlider.blur();
+  });
+  ($("floor") as HTMLInputElement).onchange = (e) => {
+    const v = +(e.target as HTMLInputElement).value;
+    if (!(v >= 0)) return;
+    rv.floorMl = v;
+    $("floor-hint").textContent = Math.abs(v - 0.065) < 1e-9 ? "(a 5 mm sphere)" : `(a ${(Math.cbrt(v * 1000 * 6 / Math.PI)).toFixed(1)} mm sphere)`;
+    st.log("floor", { ml: v });
+    for (const b of modelTabs) st.dirty.add(b);
+    markUnsaved(); recompute(); (e.target as HTMLElement).blur();
+  };
+  ($("sort") as HTMLSelectElement).onchange = (e) => { sortMode = (e.target as HTMLSelectElement).value as "size" | "pos"; (e.target as HTMLElement).blur(); renderList(); };
 
-  // ── heat (optional layer, at the candidate threshold) ───────────────────────
-  const applyHeat = () => {
-    flushResid();
-    const [w, l] = resid.windowLevel(candCode);
-    slice.setForeground(resid.tex, resid.p2t, w, l, heatOn && !overlaysHidden ? 0.9 : 0, 2);
-  };
-
-  // ── node panel + banner ──────────────────────────────────────────────────────
+  // ── the cluster editor ───────────────────────────────────────────────────────
   const extSlider = $("extent") as HTMLInputElement;
   extSlider.max = String(TICKS);
   const banner = $("mode-banner");
-  const anatName = (bit: number) => models[st.slotOf(bit)].anatomy;
-  const anatColor = (bit: number) => models[st.slotOf(bit)].color;
-  const nodeVoxels = () => st.pending ? st.pending.count : st.selection ? st.selection.voxels.length : 0;
+  const extentVoxels = () => edit ? (edit.ce.edited ? edit.ce.voxels().length : st.pending?.count ?? 0) : 0;
   const renderEdit = () => {
     document.body.classList.toggle("editing", !!edit);
     document.body.classList.toggle("brush", brush !== "none");
+    document.body.classList.toggle("ruler", rulerMode);
     $("b-paint").classList.toggle("on", brush === "paint");
     $("b-erase").classList.toggle("on", brush === "erase");
-    document.body.classList.toggle("removing", removeMode);
-    document.body.classList.toggle("ruler", rulerMode);
-    banner.classList.toggle("remove", removeMode && !edit);
+    $("b-disc").classList.toggle("on", !sphere);
+    $("b-sphere").classList.toggle("on", sphere);
+    $("b-ruler").classList.toggle("on", rulerMode);
     banner.classList.toggle("ruler", rulerMode && !edit);
-    $("b-remove-mode").classList.toggle("on", removeMode);
-    for (const id of ["b-ruler", "b-ruler2"]) $(id).classList.toggle("on", rulerMode);
     if (!edit) {
-      if (max3d) setMax3d(false);                    // the 3D view shows the node being edited only
       banner.style.borderColor = "";
       if (rulerMode) {
         banner.style.display = "block";
         banner.innerHTML = `<b>RULER</b> · drag across a node in any view to measure it · drag an end to adjust it ·
           <kbd>c</kbd> / <kbd>esc</kbd> stop measuring`;
-      } else if (removeMode) {
-        banner.style.display = "block";
-        banner.innerHTML = `<b>REMOVE MODE</b> · click a node to remove it as a false positive (a fused node is split along the
-          probability valley) · <kbd>u</kbd> undo · <kbd>r</kbd> / <kbd>esc</kbd> leave remove mode`;
       } else banner.style.display = "none";
       return;
     }
-    const e = edit, col = anatColor(e.bit), sw = `<span class="sw" style="background:${hex(col)}"></span>`;
-    const what = e.kind === "existing" ? "ADJUSTING NODE" : e.kind === "paint" ? "PAINTING A NEW NODE" : "ADDING A NODE";
-    $("node-title").innerHTML = `${what} ${sw} ${anatName(e.bit)}`;
-    const chips = $("node-anat");
-    chips.innerHTML = "";
+    const e = edit, c = e.c, col = anatColor(e.bit), sw = `<span class="sw" style="background:${hex(col)}"></span>`;
+    const vox = extentVoxels(), ml = vox * st.voxelMl;
+    const from = c.model >= 0 ? models[c.model].anatomy : null;
+    const what = c.status === "accepted" ? `✓ accepted as ${anatName(c.anatomy)}` : c.status === "rejected" ? "✗ rejected (false positive)" : c.added ? "added by you, not decided" : "unset";
+    $("e-title").innerHTML = `${c.id ? `Cluster #${c.id}` : "Cluster"} ${sw} ${anatName(e.bit)} <span class="muted" style="font-weight:400">· ${what}</span>`;
+    $("ext-v").textContent = e.ce.m >= 0 && !e.ce.locked ? `p ≥ ${fmtP(pLo(e.ce.code))}` : "—";
+    $("ext-size").textContent = vox ? `${fmtMl(ml)} mL` : "empty";
+    extSlider.disabled = e.ce.locked || e.ce.m < 0;
+    $("e-note").innerHTML = e.ce.m < 0 ? "Painted by hand: paint (b) / erase (e) its extent, then Accept."
+      : e.ce.locked ? "Extent painted: the local threshold no longer applies (u undoes the strokes)."
+      : `${from ? `${from} model` : ""} peak p ${fmtP(pLo(e.ce.peak))} · <span class="ants" style="border:1px dashed #fff;padding:0 3px">dashes</span> = its extent` +
+        (ml >= LARGE_ML ? ` · <span class="warn">${fmtMl(ml)} mL: check it is not a false positive (it may be a real bulky conglomerate)</span>` : "");
+    const cls = $("e-class");
+    cls.innerHTML = `<span class="muted">accept as</span>`;
     for (const md of models) {
       const b = document.createElement("button");
-      b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${md.bit + 1} ${md.anatomy}`;
+      b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${md.bit + 1} ${short(md.anatomy)}`;
       b.classList.toggle("on", md.bit === e.bit);
-      b.onclick = () => setAnatomy(md.bit);
-      chips.appendChild(b);
+      b.title = `${md.bit + 1}: accept this cluster as ${md.anatomy}`;
+      b.onclick = () => { b.blur(); accept(md.bit); };
+      cls.appendChild(b);
     }
-    const vox = nodeVoxels();
-    const g = st.pending;
-    const capped = g && g.capped;
-    const ml = vox * st.voxelMl;
-    const big = ml >= fpMl;
-    const kept = e.kind === "existing" && nodeKept();
-    $("ext-value").textContent = e.m >= 0 && !e.locked ? `p ≥ ${fmtP(pLo(e.code))}` : "—";
-    $("ext-size").textContent = vox ? `${(vox * st.voxelMl).toFixed(2)} mL` : "";
-    extSlider.disabled = e.locked || e.m < 0;
-    const sizeNote = e.kind !== "existing" || !big ? ""
-      : kept ? `<br><span class="kept">✓ kept as a true positive</span> <span class="muted">(${ml.toFixed(0)} mL · <kbd>k</kbd> takes it back)</span>`
-      : `<br><span class="check">⚠ ${ml.toFixed(0)} mL ≥ the ${fmtMl(fpMl)} flag size: listed as a possible false positive.</span>
-         <span class="muted">If it is real (e.g. a bulky nodal mass) <b>Keep</b> it (<kbd>k</kbd>); otherwise Remove node.</span>`;
-    $("ext-note").innerHTML = (e.m < 0 && e.kind === "existing" ? "No model probability in this node — paint (b) / erase (e) to change it."
-      : e.m < 0 ? "No model probability here — paint the node (b) and pick its anatomy above."
-      : e.locked ? "Extent locked after painting/erasing (Cancel reverts this node)."
-      : capped ? `<span class="warn">⚠ stopped at ${(vox / 1e6).toFixed(1)} M voxels — it is leaking; raise the threshold</span>`
-      : big && e.kind !== "existing" ? `<span class="warn">⚠ ${ml.toFixed(0)} mL — probably leaking into neighbouring tissue; raise the threshold</span>`
-      : `model peak here p ${fmtP(pLo(e.peak))} · drag until the dashed outline matches the node` +
-        (e.kind === "existing" ? " (the colour shows the node as it was)" : "")) + sizeNote;
-    ($("b-remove") as HTMLButtonElement).style.display = e.kind === "existing" ? "" : "none";
-    const kb = $("b-keep") as HTMLButtonElement;
-    kb.style.display = e.kind === "existing" ? "" : "none";
-    kb.classList.toggle("on", kept);
-    kb.innerHTML = kept ? "Kept ✓ <kbd>k</kbd>" : "Keep: true positive <kbd>k</kbd>";
+    ($("b-reset") as HTMLButtonElement).style.display = c.status === "unset" ? "none" : "";
     banner.style.display = "block";
     banner.style.borderColor = hex(brighter(col));
-    const adjustingNow = e.kind === "existing" && labels.adjusting;
     banner.innerHTML = brush !== "none"
       // a brush is on: say so loudly, and how to get out of it
-      ? `<b>${brush === "paint" ? "PAINTING" : "ERASING"}</b> ${sw} ${anatName(e.bit)} · click or drag in a view to ${brush} ·
-         <kbd>${brush === "paint" ? "b" : "e"}</kbd> or <kbd>esc</kbd> stop ${brush === "paint" ? "painting" : "erasing"} · <kbd>⏎</kbd> done`
-      : `<b>${what}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${(vox * st.voxelMl).toFixed(2)} mL` : ""} ·
-      ${adjustingNow ? "<span class=\"ants\">dashes</span> = new extent, colour = as it was · " : e.m >= 0 && !e.locked ? "drag the <b>extent</b> slider · " : ""}<kbd>b</kbd> paint · <kbd>e</kbd> erase ·
-      <kbd>⏎</kbd> done · <kbd>esc</kbd> cancel${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
+      ? `<b>${brush === "paint" ? "PAINTING" : "ERASING"}</b> ${sw} ${anatName(e.bit)} · ${sphere ? "sphere" : "disc"} ·
+         click or drag in a view to ${brush} · <kbd>${brush === "paint" ? "b" : "e"}</kbd> or <kbd>esc</kbd> stop ${brush === "paint" ? "painting" : "erasing"} · <kbd>⏎</kbd> accept`
+      : `<b>${c.id ? `CLUSTER #${c.id}` : "CLUSTER"}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${fmtMl(ml)} mL` : ""} ·
+         <span class="ants">dashes</span> = its extent · <kbd>⏎</kbd> accept · <kbd>r</kbd> reject · <kbd>1</kbd>–<kbd>4</kbd> class ·
+         <kbd>esc</kbd> back${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
   };
 
-  const fmtMl = (v: number) => `${v < 10 ? v.toFixed(1) : Math.round(v)} mL`;
-  const setAdjusting = (on: boolean) => { if (labels.adjusting !== on) { labels.adjusting = on; labels.writePalette(); } };
-  /** Is the node being edited one the annotator kept (from the last large-output labelling)? */
-  const nodeKept = () => {
-    const e = edit;
-    if (!e) return false;
-    const i = st.index(...e.seed);
-    return !!(st.componentAt(e.bit, i)?.kept);
-  };
-
-  // ── edit actions ─────────────────────────────────────────────────────────────
   const markUnsaved = () => {
     if (!canWrite) { $("save-state").textContent = "view only — changes are not saved"; return; }
     unsaved = true; $("save-state").textContent = "unsaved changes"; ($("save-state") as HTMLElement).style.color = "#ffcc33";
   };
-  const growNew = (code: number) => {
-    const e = edit!;
-    e.code = Math.min(code, e.peak);
-    const g = st.growUnbounded(e.m, e.seed, e.code, { passBit: e.bit, allowRej: e.source === "click" });
-    g.bit = e.bit;
-    st.showPreview(g);
-    fill3d();
+  const editChanged = () => !!edit && edit.ce.steps > 0;
+  /** Close the editor before doing something else: refused (with a message) when it has changes. */
+  const leaveEdit = (): boolean => {
+    if (!edit) return true;
+    if (editChanged()) { toast("Accept, reject or go Back (esc) first: this cluster has changes"); return false; }
+    back();
+    return true;
   };
-  const begin = (e: Edit) => {
-    removeMode = false;
-    rulerMode = false;
-    edit = e;
-    labels.previewColor = anatColor(e.bit); labels.writePalette();
-    focus3d(e.seed, anatColor(e.bit));
-    if (e.m >= 0) extSlider.value = String(codeToSlider(e.code, TICKS, SLIDER_LO_P));
-    st.log("edit-start", { kind: e.kind, source: e.source, bit: e.bit, model: e.m >= 0 ? models[e.m].model : null, seed: e.seed, code: e.code });
+  /** Open a cluster: its extent becomes the edit's (a decided one is taken out of the decisions
+   *  meanwhile), the views move to it, the 3D view turns to it. */
+  const openCluster = (c: Cluster, opts: { focusView?: Orientation | null } = {}) => {
+    if (edit && edit.c.key === c.key) { goToCluster(c, opts.focusView ?? null); return; }
+    if (!leaveEdit()) return;
+    if (typeof tab !== "number" || !(c.status === "unset" || c.anatomy === tab || c.model === st.slotOf(tab))) {
+      // a cluster of another tab: go there first
+      const t = c.status === "unset" ? models[c.model].bit : c.anatomy;
+      if (t !== tab) { tab = t; st.log("tab", { tab: anatName(t), via: "cluster" }); applyTabDisplay(); }
+    }
+    if (rulerMode) setRulerMode(false);
+    const lifted = c.status !== "unset" ? rv.lift(c) : null;
+    const ce = new ClusterEdit(st, c, lifted);
+    const bit = c.status === "accepted" ? c.anatomy : c.model >= 0 ? models[c.model].bit : c.anatomy;
+    edit = { ce, c, lifted, bit, ras: ijkToRas(st.ijkOf(c.peakIdx)) };
+    labels.previewColor = anatColor(bit); labels.writePalette();
+    if (c.model >= 0) extSlider.value = String(codeToSlider(ce.code, TICKS, SLIDER_LO_P));
+    editStamp++;
+    if (lifted) refreshCand();
+    goToCluster(c, opts.focusView ?? null);
+    st.log("open-cluster", { key: c.key, id: c.id, status: c.status, voxels: c.voxels.length });
+    renderModelPane(); renderEdit(); fill3d(); drawAll();
   };
-  /** Click on an unlabelled spot (or a candidate): grow from the strongest model there. */
-  const startNew = (ijk: Vec3i, ras: Vec3, fromView: Orientation | null, cand?: Candidate2) => {
-    finishEdit();
+  const goToCluster = (c: Cluster, fromView: Orientation | null) => {
+    const ras = ijkToRas(st.ijkOf(c.peakIdx));
     jumpTo(ras, fromView ? ORIENTS.filter((o) => o !== fromView) : ORIENTS);
     recenter(ras, fromView ?? undefined);
-    const depth = st.undoDepth();
-    if (cand) {
-      const seedBit = st.bitAt(st.index(...cand.peakIjk));
-      begin({ kind: "new", bit: seedBit >= 0 ? seedBit : models[cand.model].bit, m: cand.model, seed: cand.peakIjk, ras,
-        peak: cand.peak, code: Math.min(candCode, cand.peak), locked: false, source: "candidate", undoDepth: depth, changed: false });
-      focusBox = { lo: cand.lo, hi: cand.hi };
-      growNew(edit!.code);
-    } else {
-      const s = st.snap(ijk, 3, false, true);
-      if (!s) {
-        // nothing to grow from. The other views have jumped here; painting is a deliberate step
-        // (b), never automatic: a click on background tissue must not leave every later click painting.
-        st.log("no-signal", { ijk });
-        toast("No model probability here — press b to paint a new node here.");
-      } else {
-        begin({ kind: "new", bit: models[s.m].bit, m: s.m, seed: s.seed, ras, peak: s.code, code: Math.min(candCode, s.code),
-          locked: false, source: "click", undoDepth: depth, changed: false });
-        growNew(edit!.code);
-      }
-    }
-    renderEdit(); drawAll();
+    focusBox = { lo: c.lo, hi: c.hi };
+    if (c.voxels.length) view3d.lookAt(c.lo, c.hi);
+    drawAll();
   };
-  /** ⌥-click on a segmented node: adjust it. */
-  const startExisting = (i: number, ijk: Vec3i, ras: Vec3, fromView: Orientation | null) => {
-    finishEdit();
-    const depth = st.undoDepth();
-    if (!st.select(i, ijk)) return;
+  /** Close the editor without deciding: a decided cluster goes back exactly as it was. */
+  const back = () => {
+    if (!edit) return;
+    endPaint();
+    const e = edit;
+    e.ce.close();
+    if (e.lifted) rv.unlift(e.lifted);
+    st.log("back", { key: e.c.key, changed: e.ce.steps > 0 });
+    edit = null; brush = "none";
+    refreshCand(); renderPanel(); fill3d(); drawAll();
+  };
+  /** Decide the cluster being edited, then go on to the next unset one. */
+  const decideEdit = (status: "accepted" | "rejected", bit: number) => {
+    const e = edit;
+    if (!e) { toast("Open a cluster first (click it, or n for the next unset one)"); return; }
+    endPaint();
+    const vox = e.ce.voxels();
+    if (!vox.length) { toast("This cluster's extent is empty: paint it (b), or go Back (esc)"); return; }
+    const pos = rowsOf(typeof tab === "number" ? tab : e.bit).findIndex((c) => c.key === e.c.key);
+    e.ce.close();
+    const d = rv.decide(e.c, vox, status, bit, { code: e.ce.code, edited: e.ce.edited, added: e.c.added, lifted: e.lifted });
+    edit = null; brush = "none";
+    if (!d) return;
+    toast(status === "rejected" ? `#${d.id} rejected as a false positive (${fmtMl(rv.ml(d))} mL) — u undoes`
+      : `#${d.id} accepted as ${anatName(bit)} (${fmtMl(rv.ml(d))} mL) — u undoes`);
+    afterDecision();
+    advance(pos);
+  };
+  const accept = (bit?: number) => decideEdit("accepted", bit ?? edit?.bit ?? 0);
+  const reject = () => decideEdit("rejected", edit?.bit ?? 0);
+  /** ✓ / ✗ in a row: decide that cluster as it is, without opening it. */
+  const quickDecide = (c: Cluster, status: "accepted" | "rejected") => {
+    if (edit && edit.c.key === c.key) { status === "accepted" ? accept() : reject(); return; }
+    if (!leaveEdit()) return;
+    const bit = status === "accepted" ? (c.status === "accepted" ? c.anatomy : c.model >= 0 ? models[c.model].bit : c.anatomy) : c.anatomy;
+    if (c.status === status && (status === "rejected" || c.anatomy === bit)) return;
+    const lifted = c.status !== "unset" ? rv.lift(c) : null;
+    const d = rv.decide(c, c.voxels, status, bit, { lifted });
+    if (d) toast(`#${d.id} ${status === "accepted" ? `accepted as ${anatName(bit)}` : "rejected as a false positive"} — u undoes`);
+    afterDecision();
+  };
+  const afterDecision = () => { markUnsaved(); refreshCand(); renderPanel(); fill3d(); drawAll(); };
+  /** Open the next (dir 1) or previous (-1) unset cluster in the list order, from position `from`. */
+  const advance = (from: number, dir = 1) => {
+    if (typeof tab !== "number") return;
+    const rows = rowsOf(tab), N = rows.length;
+    for (let k = 1; k <= N; k++) {
+      const j = (((from + dir * k) % N) + N) % N;
+      if (rows[j].status === "unset") { openCluster(rows[j]); return; }
+    }
+    const nextT = tabOrder[tabOrder.indexOf(tab) + 1];
+    toast(`Every ${anatName(tab)} cluster is decided — ] for ${tabName(nextT)}`);
+  };
+  const stepCluster = (dir: 1 | -1) => {
+    if (typeof tab !== "number") { toast("Open a model's tab first ( ] )"); return; }
+    if (edit && !leaveEdit()) return;
+    const rows = rowsOf(tab);
+    const at = edit ? rows.findIndex((c) => c.key === edit!.c.key) : dir > 0 ? -1 : 0;
+    advance(at, dir);
+  };
+  const resetCluster = () => {
+    const e = edit;
+    if (!e || !e.lifted) { toast("Only a decided cluster can be reset"); return; }
+    endPaint();
+    e.ce.close();
+    rv.reset(e.c, e.lifted);
+    toast(`#${e.c.id} is unset again — u undoes`);
+    edit = null; brush = "none";
+    afterDecision();
+  };
+  // a click on this model's probability that no cluster covers: a new cluster grown from there
+  const openAdded = (ijk: Vec3i, ras: Vec3, fromView: Orientation | null) => {
+    if (typeof tab !== "number") return;
+    const bit = tab, m = st.slotOf(bit);
+    const s = st.snapIn(m, ijk, 3);
+    if (!s) {
+      st.log("no-signal", { ijk, model: models[m].model });
+      toast(`No ${anatName(bit)} model probability here — press b to paint a new ${anatName(bit)} cluster here`);
+      return;
+    }
+    if (!leaveEdit()) return;
+    // below the threshold: start half a decade under its own level, then the slider sets it
+    const code = s.code >= rv.thr[m] ? rv.thr[m] : Math.max(codeOf(SLIDER_LO_P), s.code - Math.round(SCALE / 2));
+    const c = addedCluster(st, m, bit, s.seed, s.code, code);
+    const ce = new ClusterEdit(st, c, null);
+    ce.initGrow(code);
+    edit = { ce, c, lifted: null, bit, ras };
+    labels.previewColor = anatColor(bit); labels.writePalette();
+    extSlider.value = String(codeToSlider(ce.code, TICKS, SLIDER_LO_P));
+    editStamp++;
     jumpTo(ras, fromView ? ORIENTS.filter((o) => o !== fromView) : ORIENTS);
     recenter(ras, fromView ?? undefined);
-    const s = st.selection!;
-    const slot = st.slotOf(s.bit);
-    const peak = st.sparse[slot].get(st.index(...s.seed));
-    // a node with no model probability (painted by hand) can only be painted / erased
-    begin({ kind: "existing", bit: s.bit, m: peak > 0 ? slot : -1, seed: s.seed, ras, peak,
-      code: codeOf(0.5), locked: peak <= 0, source: "existing", undoDepth: depth, changed: false });
-    renderEdit(); drawAll();
+    st.log("added", { seed: s.seed, code, p: pLo(code), peak: s.code });
+    renderModelPane(); renderEdit(); fill3d(); drawAll();
   };
-  const finishEdit = () => {
-    if (!edit) return;
-    endPaint();                                      // a stroke still open belongs to this edit
-    const e = edit;
-    if (st.pending) {
-      const rec = e.kind === "existing" ? st.commitAdjust() : st.commitPending();
-      if (rec) {
-        e.changed = true;
-        toast(`${e.kind === "existing" ? "adjusted" : "added"} ${rec.anatomy} node · ${rec.ml.toFixed(2)} mL — u to undo`);
-      }
+  /** b with nothing open: a new cluster painted from scratch, in this tab's class. */
+  const openPaint = () => {
+    if (typeof tab !== "number") { toast("Open a model's tab first: painting adds a cluster to that class"); return false; }
+    let at = lastClick;
+    if (!at) {
+      const [w, h] = cssWH("axial");
+      const ras = slice.viewToRas("axial", off.axial, 0.5, 0.5, w / h);
+      at = { ijk: rasToIjk(ras), ras };
     }
-    setAdjusting(false);
-    st.clearSelection();
-    st.log("edit-done", { kind: e.kind, bit: e.bit, code: e.code, locked: e.locked, changed: e.changed });
-    edit = null; brush = "none";
-    if (e.changed) { markUnsaved(); refreshAfterEdit(); renderAnat(); }
-    renderEdit(); drawAll();
-  };
-  const cancelEdit = () => {
-    if (!edit) return;
-    endPaint();                                      // close an open stroke so it is reverted too
-    const e = edit;
-    st.showPreview(null);
-    setAdjusting(false);
-    st.clearSelection();
-    let reverted = 0;
-    while (st.undoDepth() > e.undoDepth && st.undoLast()) reverted++;
-    if (reverted) residAll();
-    st.log("edit-cancel", { kind: e.kind, reverted });
-    edit = null; brush = "none";
-    if (reverted) { refreshAfterEdit(); renderAnat(); }
-    renderEdit(); drawAll();
-  };
-  /** Before the first paint/erase stroke: commit the threshold preview and lock the extent. */
-  const lockForBrush = () => {
-    const e = edit;
-    if (!e || e.locked) return;
-    if (st.pending) { if (e.kind === "existing") st.commitAdjust(); else st.commitPending(); e.changed = true; }
-    setAdjusting(false);
-    st.clearSelection();
-    e.locked = true;
-    renderEdit();
+    const c = addedCluster(st, -1, tab, at.ijk, 0, 0);
+    edit = { ce: new ClusterEdit(st, c, null), c, lifted: null, bit: tab, ras: at.ras };
+    labels.previewColor = anatColor(tab); labels.writePalette();
+    editStamp++;
+    st.log("paint-new", { ijk: at.ijk });
+    return true;
   };
   const setBrush = (b: typeof brush) => {
     endPaint();
-    if (b !== "none" && !edit) {
-      // painting a new node from scratch, in the default anatomy, where the last click was (else the
-      // middle of the axial view); the first dab moves the node's centre to where it is painted
-      let at = lastClick;
-      if (!at) {
-        const [w, h] = cssWH("axial");
-        const ras = slice.viewToRas("axial", off.axial, 0.5, 0.5, w / h);
-        at = { ijk: rasToIjk(ras), ras };
-      }
-      begin({ kind: "paint", bit: activeBit, m: -1, seed: at.ijk, ras: at.ras, peak: 0, code: 0, locked: true,
-        source: "click", undoDepth: st.undoDepth(), changed: false });
-    }
+    if (b !== "none" && !edit && !openPaint()) return;
     if (b !== "none") rulerMode = false;
     brush = b;
-    st.log("brush", { brush: b });
+    st.log("brush", { brush: b, sphere });
     renderEdit(); drawAll();
   };
-  const setAnatomy = (bit: number) => {
-    const e = edit;
-    if (!e) { activeBit = bit; toast(`paint anatomy: ${anatName(bit)}`); return; }
-    if (e.bit === bit) return;
-    if (e.kind === "existing" || e.locked) {
-      // apply a pending re-threshold first, then move the node's voxels to the other anatomy
-      if (e.kind === "existing" && st.pending) { st.commitAdjust(); setAdjusting(false); }
-      if (st.selection) st.reassignSelection(bit);
-      else {
-        const i = st.index(...e.seed);
-        if (st.seg[i] & (1 << e.bit)) { st.select(i, e.seed); st.reassignSelection(bit); st.clearSelection(); }
-      }
-      e.changed = true;
-    }
-    e.bit = bit; activeBit = bit;
-    labels.previewColor = anatColor(bit); labels.writePalette();
-    if (e.kind !== "existing" && !e.locked && e.m >= 0) growNew(e.code);
-    focus3d(e.seed, anatColor(bit));
-    st.log("anatomy", { bit });
-    renderEdit(); drawAll();
+  const setSphere = (on: boolean) => {
+    sphere = on;
+    try { localStorage.setItem("lnqa.sphere", on ? "1" : "0"); } catch { /* storage blocked */ }
+    st.log("brush-shape", { sphere: on });
+    renderEdit(); if (brushHover) drawOverlay(brushHover.o);
   };
-  // one re-grow at a time, always with the slider's LATEST value (a drag never queues up stale grows)
+  // one regrow at a time, always with the slider's LATEST value (a drag never queues up stale grows)
   let extScheduled = false;
   extSlider.addEventListener("input", () => {
     if (extScheduled) return;
@@ -986,280 +1083,84 @@ async function main() {
   });
   const applyExtent = () => {
     const e = edit;
-    if (!e || e.locked || e.m < 0) return;
-    const code = sliderToCode(+extSlider.value, TICKS, SLIDER_LO_P);
-    if (e.kind === "existing") {
-      // a preview of the new extent; the node changes on Done / paint / anatomy change
-      const g = st.rethreshold(code);
-      if (g) { e.code = g.code; setAdjusting(true); }
-    } else growNew(code);
-    fill3d(); renderEdit(); drawAll();
+    if (!e) return;
+    if (e.ce.setThreshold(sliderToCode(+extSlider.value, TICKS, SLIDER_LO_P))) { editStamp++; fill3d(); renderEdit(); drawAll(); }
   };
-  extSlider.addEventListener("change", () => { if (edit) st.log("extent", { code: edit.code, p: pLo(edit.code) }); extSlider.blur(); });
+  extSlider.addEventListener("change", () => { if (edit) st.log("extent", { key: edit.c.key, code: edit.ce.code, p: pLo(edit.ce.code) }); extSlider.blur(); });
 
-  const removeAt = (ijk: Vec3i) => {
-    const i = st.index(...ijk);
-    const rec = st.removeAt(i, ijk);
-    if (!rec) return;
-    toast(rec.split
-      ? `removed ${rec.ml.toFixed(2)} mL of a fused ${rec.anatomy} node (kept ${(rec.kept * st.voxelMl).toFixed(2)} mL) — u to undo`
-      : `removed ${rec.anatomy} node (${rec.ml.toFixed(2)} mL) as a false positive — u to undo`);
-    markUnsaved(); refreshAfterEdit(); renderAnat(); drawAll();
-  };
   const undo = () => {
     endPaint();
-    if (edit && st.undoDepth() <= edit.undoDepth) { cancelEdit(); return; }
+    if (edit) {
+      if (edit.ce.undo()) {
+        editStamp++;
+        if (edit.ce.m >= 0 && !edit.ce.locked) extSlider.value = String(codeToSlider(edit.ce.code, TICKS, SLIDER_LO_P));
+        toast("undone (in this cluster)"); renderEdit(); fill3d(); drawAll();
+      } else toast("Nothing to undo in this cluster — esc goes back");
+      return;
+    }
     const lab = st.undoLast();
     if (!lab) { toast("nothing to undo"); return; }
-    residAll();
-    toast(`undone: ${lab}`); markUnsaved(); refreshAfterEdit(); renderAnat(); renderEdit(); drawAll();
-  };
-  const clearAnat = (bit: number) => {
-    const ml = st.anatomyMl()[bit];
-    if (ml > 5 && !confirm(`Clear all ${anatName(bit)} (${ml.toFixed(1)} mL) for this case? The whole anatomy becomes a true negative.`)) return;
-    finishEdit();
-    st.clearAnatomy(bit);
-    residAll();
-    toast(`${anatName(bit)} cleared (true negative) — u to undo`);
-    markUnsaved(); refreshAfterEdit(); renderAnat(); drawAll();
+    toast(`undone: ${lab}`);
+    afterDecision();
   };
 
   // ── clicks ───────────────────────────────────────────────────────────────────
-  const handleClick = (o: Orientation | null, ijk: Vec3i, ras: Vec3, alt: boolean) => {
+  const handleClick = (o: Orientation | null, ijk: Vec3i, ras: Vec3) => {
     if (!st.inside(...ijk)) return;
     const i = st.index(...ijk);
     lastClick = { ijk, ras };
-    st.log("click", { view: o, ijk, alt, editing: !!edit });
-    if (removeMode) {
-      if (st.seg[i] & ANAT_MASK) removeAt(ijk); else toast("Nothing segmented here — remove mode only removes nodes (r to leave).");
-      return;
-    }
-    if (edit) {
-      // a click inside the node being edited does nothing; anywhere else finishes it first
-      if (st.seg[i] & (PREVIEW | SEL)) return;
-      finishEdit();
-    }
-    if (st.seg[i] & ANAT_MASK) { startExisting(i, ijk, ras, o); return; }
-    void alt;
-    startNew(ijk, ras, o);
+    st.log("click", { view: o, ijk, tab: typeof tab === "number" ? anatName(tab) : tab, editing: !!edit });
+    if (tab === "ct") { jumpTo(ras, o ? ORIENTS.filter((x) => x !== o) : ORIENTS); recenter(ras, o ?? undefined); drawAll(); return; }
+    if (edit && (st.seg[i] & PREVIEW)) return;              // inside the cluster being edited
+    const c = rv.clusterAt(i, slotNow());
+    if (c) { openCluster(c, { focusView: o }); return; }
+    if (typeof tab === "number") { openAdded(ijk, ras, o); return; }
+    jumpTo(ras, o ? ORIENTS.filter((x) => x !== o) : ORIENTS); recenter(ras, o ?? undefined); drawAll();
   };
 
-  // ── candidates ───────────────────────────────────────────────────────────────
-  const candSlider = $("cand-slider") as HTMLInputElement;
-  candSlider.max = String(TICKS);
-  let candTimer = 0;
-  const refreshCandidates = () => {
-    clearTimeout(candTimer);
-    $("cand-count").textContent = "…";
-    candTimer = setTimeout(() => {
-      const t = performance.now();
-      const minMl = +($("cand-min") as HTMLInputElement).value || 0, maxMl = +($("cand-max") as HTMLInputElement).value || 1e9;
-      const r = st.candidatesAt(candCode, minMl, maxMl, 0.5);
-      candList = r.list;
-      candCur = -1;
-      $("cand-count").textContent = r.tooMany ? `>${(r.entries / 1e6).toFixed(1)}M voxels — raise the threshold`
-        : `${candList.length} · ${Math.round(performance.now() - t)} ms`;
-      const body = $("cand-body");
-      body.innerHTML = "";
-      candList.slice(0, 150).forEach((cd, k) => {
-        const md = models[cd.model];
-        const tr = document.createElement("tr");
-        tr.title = `${md.anatomy} model · peak p ${fmtP(pLo(cd.peak))} · ${cd.ml.toFixed(2)} mL · ` +
-          (cd.overlap ? `contains a labelled node (Dice ${cd.dice.toFixed(2)}): the 0.5 cut may under-segment it` : "nothing labelled here yet");
-        tr.innerHTML = `<td class="muted">${k + 1}</td><td><span class="sw" style="background:${hex(md.color)}"></span> ${md.anatomy.slice(0, 5)}</td>
-          <td style="text-align:right">p ${fmtP(pLo(cd.peak))}</td><td style="text-align:right">${cd.ml.toFixed(2)} mL</td>
-          <td style="text-align:right">${cd.overlap ? `<span class="muted">grows</span> ${cd.dice.toFixed(2)}` : "<b>new</b>"}</td>`;
-        tr.onclick = () => gotoCandidate(k);
-        body.appendChild(tr);
-      });
-    }, 300);
-  };
-  const gotoCandidate = (k: number) => {
-    if (!candList.length) return;
-    candCur = (k + candList.length) % candList.length;
-    const cd = candList[candCur];
-    document.querySelectorAll("#cand-body tr").forEach((tr, j) => tr.classList.toggle("cur", j === candCur));
-    const row = document.querySelector("#cand-body tr.cur") as HTMLElement | null, list = $("cands");
-    if (row && (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)) {
-      list.scrollTop = row.offsetTop - list.clientHeight / 2;
-    }
-    st.log("candidate", { k: candCur, peak: cd.peak, ijk: cd.peakIjk, model: models[cd.model].model, dice: cd.dice });
-    const keep = candCur;
-    startNew(cd.peakIjk, ijkToRas(cd.peakIjk), null, cd);
-    candCur = keep;
-  };
-  const showCandThr = () => { $("cand-thr").textContent = fmtP(pLo(candCode)); };
-  candSlider.addEventListener("input", () => {
-    candCode = sliderToCode(+candSlider.value, TICKS, SLIDER_LO_P);
-    showCandThr(); applyHeat(); refreshCandidates(); drawAll();
-  });
-  candSlider.addEventListener("change", () => { st.log("candidate-threshold", { code: candCode }); candSlider.blur(); });
-  ($("cand-min") as HTMLInputElement).onchange = () => refreshCandidates();
-  ($("cand-max") as HTMLInputElement).onchange = () => refreshCandidates();
-
-  // ── large outputs: possible false positives, until kept or removed ─────────────
-  const fpSlider = $("fp-ml") as HTMLInputElement;
-  const FP_LO = 5, FP_HI = 5000;                       // log scale, mL
-  const fpToSlider = (v: number) => Math.round((Math.log(v / FP_LO) / Math.log(FP_HI / FP_LO)) * +fpSlider.max);
-  const sliderToFp = (t: number) => { const v = FP_LO * (FP_HI / FP_LO) ** (t / +fpSlider.max); return v < 10 ? +v.toFixed(1) : v < 100 ? Math.round(v) : Math.round(v / 5) * 5; };
-  let largeTimer = 0;
-  const refreshLarge = (now = false) => {
-    clearTimeout(largeTimer);
-    const run = () => {
-      largeList = st.largeComponents(fpMl);
-      renderLarge();
-      if (edit) renderEdit();
-    };
-    if (now) run(); else largeTimer = setTimeout(run, 350);
-  };
-  const refreshAfterEdit = () => { refreshCandidates(); refreshLarge(); };
-  const unreviewed = (bit?: number) => largeList.filter((l) => !l.kept && !l.removed && (bit === undefined || l.bit === bit));
-  const renderLarge = () => {
-    $("fp-ml-v").textContent = fmtMl(fpMl);
-    const open = unreviewed();
-    const nKept = largeList.filter((l) => l.kept).length, nRm = largeList.filter((l) => l.removed).length;
-    const tally = [nKept ? `${nKept} kept` : "", nRm ? `${nRm} removed` : ""].filter(Boolean).join(" · ");
-    $("large-count").textContent = largeList.length ? [`${open.length} to check`, tally].filter(Boolean).join(" · ") : "none";
-    const fl = $("flags");
-    fl.classList.toggle("ok", !open.length);
-    fl.innerHTML = open.length ? `⚠ ${open.length} large output${open.length > 1 ? "s" : ""} to check (≥ ${fmtMl(fpMl)}): ` +
-        open.slice(0, 3).map((l) => `${short(anatName(l.bit))} ${fmtMl(l.ml)}`).join(", ") + (open.length > 3 ? " …" : "")
-      : largeList.length ? `✓ large outputs reviewed (${tally})` : "";
-    fl.title = open.length ? "click: go to the next one" : "";
-    const body = $("large-body");
-    body.innerHTML = "";
-    largeList.forEach((l, k) => {
-      const md = models[st.slotOf(l.bit)];
+  // ── Finish ───────────────────────────────────────────────────────────────────
+  const renderFinish = () => {
+    const body = $("sum-body");
+    body.innerHTML = `<tr><td></td><td class="muted">✓ accepted</td><td class="muted">✗</td><td class="muted">unset</td><td class="muted">done</td></tr>`;
+    for (const bit of modelTabs) {
+      const acc = rv.decided.filter((c) => c.status === "accepted" && c.anatomy === bit);
+      const rej = rv.decided.filter((c) => c.status === "rejected" && c.anatomy === bit);
+      const pg = rv.progress(bit);
+      const ml = acc.reduce((s, c) => s + rv.ml(c), 0);
       const tr = document.createElement("tr");
-      tr.classList.toggle("cur", k === largeCur);
-      tr.title = `${md.anatomy} · ${l.ml.toFixed(1)} mL · ` + (l.removed ? "removed as a false positive — restore it if it is real"
-        : l.kept ? "kept as a true positive" : "not reviewed: keep it if it is real, else remove it");
-      tr.innerHTML = `<td><span class="sw" style="background:${hex(md.color)}"></span> ${short(md.anatomy)}</td>
-        <td style="text-align:right">${fmtMl(l.ml)}</td>
-        <td>${l.removed ? '<span class="rm">✗ removed</span>' : l.kept ? '<span class="kept">✓ kept</span>' : '<span class="check">⚠ check</span>'}</td>
-        <td style="text-align:right">${l.removed ? `<button data-restore="${k}" title="put it back as ${md.anatomy} (a true positive after all)">restore</button>`
-          : `<button data-keep="${k}">${l.kept ? "un-keep" : "keep"}</button> <button data-rm="${k}">remove</button>`}</td>`;
-      tr.onclick = (ev) => { if (!(ev.target as HTMLElement).closest("button")) gotoLarge(k); };
+      tr.innerHTML = `<td style="white-space:nowrap"><span class="sw" style="background:${hex(anatColor(bit))}"></span> ${short(anatName(bit))}</td>
+        <td style="white-space:nowrap">${acc.length}${acc.length ? ` <span class="muted">(${fmtMl(ml)} mL)</span>` : ""}</td><td>${rej.length}</td>
+        <td>${pg.unset ? `<span class="warn">${pg.unset}</span>` : "0"}</td>
+        <td>${complete[bit] ? '<span class="st-acc">✓</span>' : pg.unset ? "—" : `<button data-c="${bit}">mark</button>`}</td>`;
+      tr.onclick = (ev) => { if (!(ev.target as HTMLElement).closest("button")) setTab(bit); };
       body.appendChild(tr);
-    });
-    body.querySelectorAll<HTMLButtonElement>("button[data-keep]").forEach((b) => b.onclick = () => { b.blur(); keepLarge(+b.dataset.keep!); });
-    body.querySelectorAll<HTMLButtonElement>("button[data-rm]").forEach((b) => b.onclick = () => { b.blur(); removeLarge(+b.dataset.rm!); });
-    body.querySelectorAll<HTMLButtonElement>("button[data-restore]").forEach((b) => b.onclick = () => { b.blur(); restoreLarge(+b.dataset.restore!); });
-  };
-  /** Frame a large output and open it in the node editor. */
-  const gotoLarge = (k: number) => {
-    if (!largeList.length) return;
-    largeCur = (k + largeList.length) % largeList.length;
-    const l = largeList[largeCur];
-    st.log("large-goto", { k: largeCur, bit: l.bit, ml: l.ml, rep: l.rep });
-    finishEdit();
-    setRemoveMode(false);
-    frameBox(l.lo, l.hi, 0.15);
-    if (l.removed) toast(`removed as a false positive (${fmtMl(l.ml)}) — restore it from the list if it is real`);
-    else startExisting(st.index(...l.rep), l.rep, ijkToRas(l.rep), null);
-    renderLarge(); drawAll();
-  };
-  const setKept = (bit: number, i: number, keep: boolean) => {
-    const rec = st.setKept(bit, i, keep);
-    if (!rec) return;
-    toast(keep ? `kept ${rec.anatomy} node (${rec.ml.toFixed(0)} mL) as a true positive — u to undo` : `${rec.anatomy} node is no longer marked as kept`);
-    markUnsaved(); refreshLarge(true); renderAnat(); drawAll();
-  };
-  const keepLarge = (k: number) => {
-    const l = largeList[k];
-    if (!l) return;
-    if (edit) finishEdit();
-    setKept(l.bit, st.index(...l.rep), !l.kept);
-  };
-  const removeLarge = (k: number) => {
-    const l = largeList[k];
-    if (!l) return;
-    if (edit) finishEdit();
-    const rec = st.deleteAt(st.index(...l.rep), l.rep);
-    if (!rec) return;
-    toast(`removed ${rec.anatomy} node (${rec.ml.toFixed(0)} mL) as a false positive — u to undo`);
-    markUnsaved(); refreshAfterEdit(); renderAnat(); drawAll();
-  };
-  const restoreLarge = (k: number) => {
-    const l = largeList[k];
-    if (!l || !l.removed) return;
-    if (edit) finishEdit();
-    const rec = st.restoreAt(st.index(...l.rep), l.bit);
-    if (!rec) return;
-    toast(`restored ${rec.anatomy} node (${fmtMl(rec.ml)}) as a true positive — u to undo`);
-    markUnsaved(); refreshCandidates(); refreshLarge(true); renderAnat(); drawAll();
-  };
-  /** k in the node editor: keep / un-keep the node being edited (finishes the edit). */
-  const keepNode = () => {
-    const e = edit;
-    if (!e || e.kind !== "existing") { toast("click a node first — k keeps it as a true positive"); return; }
-    const was = nodeKept();
-    finishEdit();
-    const i = st.index(...e.seed);
-    if (!(st.seg[i] & (1 << e.bit))) { toast("the node is gone (its extent no longer covers its seed)"); return; }
-    setKept(e.bit, i, !was);
-  };
-  fpSlider.addEventListener("input", () => {
-    fpMl = sliderToFp(+fpSlider.value);
-    $("fp-ml-v").textContent = fmtMl(fpMl);
-    refreshLarge();
-  });
-  fpSlider.addEventListener("change", () => {
-    try { localStorage.setItem("lnqa.fpMl", String(fpMl)); } catch { /* storage blocked */ }
-    st.log("fp-size", { ml: fpMl });
-    refreshLarge(true);
-    fpSlider.blur();
-  });
-  $("flags").onclick = () => {
-    const open = unreviewed();
-    if (!open.length) return;
-    const nxt = largeList.findIndex((l, j) => !l.kept && j > largeCur);
-    gotoLarge(nxt >= 0 ? nxt : largeList.indexOf(open[0]));
-  };
-
-  // ── segmentations table ──────────────────────────────────────────────────────
-  const anatBody = $("anat-body");
-  const renderAnat = () => {
-    const ml = st.anatomyMl();
-    anatBody.innerHTML = "";
-    for (const md of models) {
-      const tr = document.createElement("tr");
-      const muted = st.muted[st.slotOf(md.bit)];
-      tr.innerHTML = `<td><span class="sw" style="background:${hex(md.color)}"></span></td>
-        <td><label><input type="checkbox" ${labels.visible[md.bit] ? "checked" : ""} data-vis="${md.bit}"> ${md.anatomy}</label></td>
-        <td style="text-align:right">${ml[md.bit].toFixed(1)} mL${muted ? " <span class='muted'>(TN)</span>" : ""}</td>
-        <td><button data-clear="${md.bit}" title="⇧${md.bit + 1}: the whole anatomy is a true negative">clear</button></td>
-        <td><input type="checkbox" title="every ${md.anatomy} node in this scan is labeled" data-complete="${md.bit}" ${complete[md.bit] ? "checked" : ""}></td>`;
-      anatBody.appendChild(tr);
     }
-    anatBody.querySelectorAll<HTMLInputElement>("input[data-vis]").forEach((el) => el.onchange = () => {
-      labels.visible[+el.dataset.vis!] = el.checked; labels.writePalette(); el.blur(); drawAll();
-    });
-    anatBody.querySelectorAll<HTMLButtonElement>("button[data-clear]").forEach((el) => el.onclick = () => clearAnat(+el.dataset.clear!));
-    anatBody.querySelectorAll<HTMLInputElement>("input[data-complete]").forEach((el) => el.onchange = () => {
-      if (el.checked && !confirmLarge([+el.dataset.complete!])) { el.checked = false; el.blur(); return; }
-      complete[+el.dataset.complete!] = el.checked; st.dirty.add(+el.dataset.complete!);
-      st.log("complete", { bit: +el.dataset.complete!, value: el.checked }); markUnsaved(); el.blur();
-      ($("all-complete") as HTMLInputElement).checked = complete.every(Boolean);
-    });
-    ($("all-complete") as HTMLInputElement).checked = complete.every(Boolean);
+    body.querySelectorAll<HTMLButtonElement>("button[data-c]").forEach((b) => b.onclick = () => setComplete(+b.dataset.c!, true));
+    ($("b-all-complete") as HTMLButtonElement).disabled = modelTabs.every((b) => complete[b] || rv.progress(b).unset > 0);
   };
-  /** Marking an anatomy complete with large outputs nobody decided on: ask first. */
-  const confirmLarge = (bits: number[]) => {
-    const open = largeList.filter((l) => !l.kept && !l.removed && bits.includes(l.bit));
-    if (!open.length) return true;
-    return confirm(`${open.length} large output${open.length > 1 ? "s were" : " was"} not reviewed (` +
-      open.map((l) => `${anatName(l.bit)} ${fmtMl(l.ml)}`).join(", ") + `). Mark complete anyway?\n\n` +
-      "Keep the real ones (k) and remove the false positives first, so the label is all true positive.");
+  const setComplete = (bit: number, on: boolean) => {
+    if (on && rv.progress(bit).unset > 0) { toast(`${anatName(bit)} still has unset clusters`); return; }
+    complete[bit] = on; st.dirty.add(bit);
+    st.log("complete", { anatomy: anatName(bit), value: on });
+    markUnsaved(); renderPanel();
   };
-  ($("all-complete") as HTMLInputElement).onchange = (e) => {
-    const v = (e.target as HTMLInputElement).checked;
-    if (v && !confirmLarge([0, 1, 2, 3])) { (e.target as HTMLInputElement).checked = false; return; }
-    for (let b = 0; b < 4; b++) { complete[b] = v; st.dirty.add(b); }
-    st.log("complete-all", { value: v }); markUnsaved(); renderAnat();
+  $("b-all-complete").onclick = () => { for (const b of modelTabs) if (!complete[b] && rv.progress(b).unset === 0) setComplete(b, true); };
+  $("b-complete").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); if (typeof tab === "number") setComplete(tab, !complete[tab]); };
+  $("b-accept-rest").onclick = (ev) => {
+    (ev.currentTarget as HTMLElement).blur();
+    if (typeof tab !== "number") return;
+    const m = st.slotOf(tab), k = rv.unset(m).list.length;
+    if (!k || !leaveEdit()) return;
+    if (!confirm(`Accept all ${k} unset ${anatName(tab)} cluster${k > 1 ? "s" : ""} as they are (at p ≥ ${fmtP(pLo(rv.thr[m]))})?`)) return;
+    rv.acceptAll(m);
+    toast(`${k} cluster${k > 1 ? "s" : ""} accepted — u undoes them all`);
+    afterDecision();
   };
+  $("b-next-tab").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); stepTab(1); };
+  $("b-start").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setTab(modelTabs[0]); };
+  const stepTab = (d: 1 | -1) => { const k = tabOrder.indexOf(tab); setTab(tabOrder[Math.max(0, Math.min(tabOrder.length - 1, k + d))]); };
 
-  // ── space: all overlays off/on (see the CT itself while judging a node's extent) ──
+  // ── space: all overlays off/on (see the CT itself while judging a cluster's extent) ──
   /** Fill + outline, or outline only (o); none while the overlays are hidden. */
   const applyOverlayStyle = () => {
     slice.setOverlayOpacity(overlaysHidden || outlineMode ? 0 : fillOpacity);
@@ -1276,14 +1177,12 @@ async function main() {
   const toggleOverlays = () => {
     overlaysHidden = !overlaysHidden;
     applyOverlayStyle();
-    applyHeat();
     document.body.classList.toggle("overlays-hidden", overlaysHidden);
     st.log("overlays", { hidden: overlaysHidden });
     drawAll();
   };
 
   // ── data probe: what is at the voxel under the mouse ─────────────────────────
-  const short = (a: string) => a === "abdominopelvic" ? "abd/pelvic" : a;
   let probeView: Orientation | null = null;
   const updateProbe = (o: Orientation, u: number, v: number) => {
     if (probeView && probeView !== o) $("p-" + probeView).style.display = "none";
@@ -1292,42 +1191,37 @@ async function main() {
     const ijk = ijkAt(o, u, v);
     if (!st.inside(...ijk)) { el.style.display = "none"; return; }
     const i = st.index(...ijk), val = st.seg[i];
-    const segs: string[] = [];
-    for (const md of models) {
-      if (!(val & (1 << md.bit))) continue;
-      const lc = st.componentAt(md.bit, i);
-      const flag = !lc ? "" : lc.kept ? ` <span style="color:#7ad992">✓ kept ${fmtMl(lc.ml)}</span>` : ` <span style="color:#ff8a5c">⚠ large ${fmtMl(lc.ml)}</span>`;
-      segs.push(`<span class="lab" style="color:${hex(brighter(md.color))}">${short(md.anatomy)}</span> <span class="dim">(${val & NEW ? "added by you" : "model"})</span>${flag}`);
-    }
-    if (val & PREVIEW) segs.push(`<span class="lab">${edit ? short(anatName(edit.bit)) : ""} preview</span>`);
-    if (val & REJ) {
-      const lc = st.componentAt(4, i);
-      segs.push(`<span class="lab" style="color:#ff8a90">removed false positive</span>${lc ? ` <span class="dim">${short(anatName(lc.bit))} ${fmtMl(lc.ml)} — restore in Large outputs</span>` : ""}`);
+    let what = '<span class="dim">not in a cluster</span>';
+    if (val & PREVIEW && edit) what = `<span class="lab">the cluster being edited</span>`;
+    else if (val & DECIDED) {
+      const c = rv.clusterAt(i, -1);
+      what = val & REJ ? `<span class="lab" style="color:#ff8a90">rejected${c ? ` #${c.id}` : ""}</span> <span class="dim">(false positive)</span>`
+        : `<span class="lab" style="color:${hex(brighter(anatColor(c?.anatomy ?? 0)))}">${c ? `#${c.id} ` : ""}accepted ${c ? short(anatName(c.anatomy)) : ""}</span>`;
+    } else if (val & CAND && typeof tab === "number") {
+      const c = rv.clusterAt(i, slotNow());
+      what = `<span class="lab" style="color:${hex(brighter(anatColor(tab)))}">unset ${short(anatName(tab))} cluster</span>${c ? ` <span class="dim">${fmtMl(rv.ml(c))} mL — click to open</span>` : ""}`;
     }
     const probs = models.map((md, slot) => ({ md, code: st.sparse[slot].get(i) })).filter((x) => x.code > 0)
       .sort((a, b) => b.code - a.code)
       .map((x) => `${short(x.md.anatomy)} ${fmtP(pLo(x.code))}`);
     el.innerHTML = `<span class="dim">ijk</span> ${ijk.join(", ")}  <span class="dim">HU</span> ${Math.round(halfToFloat(ctHalf[i]))}\n` +
-      `${segs.length ? segs.join(" + ") : '<span class="dim">not segmented</span>'}\n` +
+      (tab === "ct" ? "" : `${what}\n`) +
       `<span class="dim">p</span> ${probs.length ? probs.join(" · ") : '<span class="dim">&lt; 1e-6 for every model</span>'}`;
     el.style.display = "block";
   };
 
   // ── view interaction ────────────────────────────────────────────────────────
   const sliceIx = new SliceInteractor({ ijkToRAS, rasLo, rasHi });
-  const step = (o: Orientation, n: number) => {
-    for (let k = 0; k < Math.abs(n); k++) off[o] = sliceIx.wheel(o, off[o], n > 0);
+  const step = (o: Orientation, k: number) => {
+    for (let j = 0; j < Math.abs(k); j++) off[o] = sliceIx.wheel(o, off[o], k > 0);
     snapPlane(o);
     drawAll();
   };
   let painting: Orientation | null = null;
   let lastDab: Vec3i | null = null;
-  /** Undo position before the open stroke, and the last stroke that was a plain click (the first
-   *  click of a double-click in paint mode: the double-click takes its dab back). */
-  let strokeDepth0 = 0;
-  let clickStroke: { t: number; before: number; after: number } | null = null;
-  /** The 3D view should move to a painted-from-scratch node's first dab (done when the stroke ends). */
-  let recentre3d = false;
+  /** The last stroke that was a plain click (the first click of a double-click in paint mode: the
+   *  double-click takes its dab back). */
+  let clickStroke: { t: number; steps: number } | null = null;
   /** Mouse position over a view while a brush is active: the overlay draws the exact footprint. */
   let brushHover: { o: Orientation; ijk: Vec3i } | null = null;
   const brushMm = () => +($("brush") as HTMLInputElement).value;
@@ -1338,55 +1232,49 @@ async function main() {
     const ijk = ijkAt(o, u, v);
     brushHover = { o, ijk };
     if (!st.inside(...ijk)) return;
-    lockForBrush();
     const r = brushMm(), axis = NORMAL_AXIS[o];
     // fill the gap since the last dab so a fast stroke stays continuous
     const steps: Vec3i[] = [];
     if (lastDab && lastDab[axis] === ijk[axis]) {
       const d = [0, 1, 2].map((a) => (ijk[a] - lastDab![a]) * st.spacing[a]);
-      const n = Math.ceil(Math.hypot(d[0], d[1], d[2]) / Math.max(0.5, r / 2));
-      for (let k = 1; k < n; k++) steps.push([0, 1, 2].map((a) => Math.round(lastDab![a] + (ijk[a] - lastDab![a]) * k / n)) as Vec3i);
+      const k = Math.ceil(Math.hypot(d[0], d[1], d[2]) / Math.max(0.5, r / 2));
+      for (let j = 1; j < k; j++) steps.push([0, 1, 2].map((a) => Math.round(lastDab![a] + (ijk[a] - lastDab![a]) * j / k)) as Vec3i);
     }
     steps.push(ijk);
-    const first = edit.kind === "paint" && !edit.changed;
-    for (const p of steps) if (st.paintDisc(p, r, axis, edit.bit, brush === "erase")) edit.changed = true;
-    // a node painted from scratch is centred where it is painted (its cross; its 3D view is rebuilt
-    // there when the stroke ends, never mid-stroke)
-    if (first && edit.changed) { edit.seed = ijk; edit.ras = ijkToRas(ijk); recentre3d = true; }
+    const fresh = !edit.c.voxels.length && !edit.ce.edited;
+    for (const p of steps) edit.ce.dab(st.brushVoxels(p, r, axis, sphere), brush === "erase");
+    // a cluster painted from scratch is centred where it is painted
+    if (fresh && edit.ce.edited) edit.ras = ijkToRas(ijk);
     lastDab = ijk;
-    fill3d(); drawAll();
+    editStamp++;
+    drawAll();
   };
-  /** End the open paint/erase stroke (one undo step), wherever it is: the button came up, Esc,
-   *  Done / Cancel, or a pointer-up the page never saw. */
+  /** End the open paint/erase stroke (one step of the cluster's own undo), wherever it is: the
+   *  button came up, Esc, a decision, or a pointer-up the page never saw. */
   const endPaint = () => {
     if (!painting) return;
     const view = painting;
-    st.endStroke();
-    if (recentre3d && edit) { recentre3d = false; focus3d(edit.seed, anatColor(edit.bit)); }
-    st.log(brush === "none" ? "stroke" : brush, { view, bit: edit?.bit, radius_mm: brushMm() });
+    edit?.ce.endStroke();
+    st.log(brush === "none" ? "stroke" : brush, { view, radius_mm: brushMm(), sphere });
     painting = null; lastDab = null;
     document.body.classList.remove("painting");
-    markUnsaved(); refreshLarge(); renderEdit(); renderAnat(); drawAll();
-  };
-  /** The in-plane voxels a brush dab at `c` changes: exactly CaseState.paintDisc's rule. */
-  const discOffsets = (axis: 0 | 1 | 2, r: number) => {
-    const a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
-    const r1 = Math.ceil(r / st.spacing[a1]), r2 = Math.ceil(r / st.spacing[a2]);
-    const inside = (d1: number, d2: number) => Math.hypot(d1 * st.spacing[a1], d2 * st.spacing[a2]) <= r;
-    return { a1, a2, r1, r2, inside };
+    editStamp++;
+    markUnsaved(); renderEdit(); fill3d(); drawAll();
   };
   const drawBrush = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
     if (!brushHover || brushHover.o !== o || brush === "none" || !edit) return;
-    const axis = NORMAL_AXIS[o];
-    const { a1, a2, r1, r2, inside } = discOffsets(axis, brushMm());
+    const axis = NORMAL_AXIS[o], r = brushMm();
+    const a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+    const r1 = Math.ceil(r / st.spacing[a1]), r2 = Math.ceil(r / st.spacing[a2]);
+    const inside = (d1: number, d2: number) => Math.hypot(d1 * st.spacing[a1], d2 * st.spacing[a2]) <= r;
     const c = brushHover.ijk;
     const toScreen = (d1: number, d2: number) => {
       const p = [...c] as number[];
       p[a1] += d1; p[a2] += d2;
-      const q = slice.rasToView(o, off[o], ijkToRas(p), W / H);
-      return [q.u * W, q.v * H];
+      const qq = slice.rasToView(o, off[o], ijkToRas(p), W / H);
+      return [qq.u * W, qq.v * H];
     };
-    // outline of the voxel footprint: every voxel edge between an inside and an outside voxel
+    // outline of the voxel footprint on this slice: every voxel edge between an inside and an outside voxel
     ctx.beginPath();
     for (let d2 = -r2 - 1; d2 <= r2 + 1; d2++) for (let d1 = -r1 - 1; d1 <= r1 + 1; d1++) {
       if (!inside(d1, d2)) continue;
@@ -1397,7 +1285,7 @@ async function main() {
     }
     ctx.lineWidth = 1.5;
     ctx.strokeStyle = brush === "erase" ? "#ff6b74" : hex(brighter(anatColor(edit.bit)));
-    ctx.setLineDash(brush === "erase" ? [3, 2] : []);
+    ctx.setLineDash(brush === "erase" ? [3, 2] : sphere ? [6, 2] : []);
     ctx.stroke();
     ctx.setLineDash([]);
   };
@@ -1420,10 +1308,10 @@ async function main() {
     updateZoomBtn(); drawAll();
   };
   const setMax3d = (on: boolean) => {
-    if (on && (!edit || !field)) return;
     if (max3d === on) return;
+    if (on && maxView) setMax(null);
     max3d = on;
-    document.body.classList.toggle("max-3d", on);
+    $("views").classList.toggle("max3d", on);
     st.log("maximize", { view: "3d", on });
     drawAll();
   };
@@ -1458,8 +1346,8 @@ async function main() {
       body.appendChild(tr);
     }
   };
-  const startRename = (n: number, cell: HTMLElement) => {
-    const r = rulers.find((x) => x.n === n);
+  const startRename = (k: number, cell: HTMLElement) => {
+    const r = rulers.find((x) => x.n === k);
     if (!r) return;
     const inp = document.createElement("input");
     inp.type = "text"; inp.value = r.name; inp.maxLength = 60; inp.placeholder = "name (optional)"; inp.className = "rname-in";
@@ -1470,7 +1358,7 @@ async function main() {
       if (done) return;
       done = true;
       const v = inp.value.trim().slice(0, 60);
-      if (keep && v !== r.name) { r.name = v; st.log("ruler-rename", { n, name: v }); rulersChanged(); }
+      if (keep && v !== r.name) { r.name = v; st.log("ruler-rename", { n: k, name: v }); rulersChanged(); }
       else { renderRulers(); drawAll(); }
     };
     // its own keys: Enter keeps, Esc reverts, and nothing reaches the app's shortcuts meanwhile
@@ -1481,52 +1369,51 @@ async function main() {
     });
     inp.addEventListener("blur", () => finish(true));
   };
-  const deleteRuler = (n: number) => {
-    const k = rulers.findIndex((x) => x.n === n);
-    if (k < 0) return false;
-    rulers.splice(k, 1);
-    if (rulerSel === n) rulerSel = null;
-    if (rulerHover?.n === n) rulerHover = null;
-    st.log("ruler-delete", { n });
-    toast(`ruler ${n} deleted`);
+  const deleteRuler = (k: number) => {
+    const j = rulers.findIndex((x) => x.n === k);
+    if (j < 0) return false;
+    rulers.splice(j, 1);
+    if (rulerSel === k) rulerSel = null;
+    if (rulerHover?.n === k) rulerHover = null;
+    st.log("ruler-delete", { n: k });
+    toast(`ruler ${k} deleted`);
     rulersChanged();
     return true;
   };
   /** Go to a ruler: its own view on its slice, the other two through its middle. */
-  const gotoRuler = (n: number) => {
-    const r = rulers.find((x) => x.n === n);
+  const gotoRuler = (k: number) => {
+    const r = rulers.find((x) => x.n === k);
     if (!r) return;
-    rulerSel = n;
+    rulerSel = k;
     const mid = [0, 1, 2].map((a) => (r.p1[a] + r.p2[a]) / 2) as Vec3;
     jumpTo(r.p1, [r.plane]);
     jumpTo(mid, ORIENTS.filter((o) => o !== r.plane));
     if (maxView && maxView !== r.plane) setMax(r.plane);
     if (!isWhole() && offscreen(r.plane, mid)) recenter(mid);
-    st.log("ruler-goto", { n });
+    st.log("ruler-goto", { n: k });
     renderRulers(); drawAll();
   };
   const setRulerMode = (on: boolean) => {
-    if (on) { finishEdit(); removeMode = false; }
+    if (on && edit && brush !== "none") setBrush("none");
     rulerMode = on;
     st.log("ruler-mode", { on });
     renderEdit(); drawAll();
   };
 
   // ── Esc: step out of the innermost mode ───────────────────────────────────────
-  //   a stroke in progress -> ends it (kept); paint/erase -> stops the brush (the node stays in
-  //   edit; a node painted from scratch with nothing painted yet is dropped); ruler mode -> off;
-  //   a node edit -> Cancel (reverts it); remove mode -> off; a maximized view -> restored.
+  //   a stroke in progress -> ends it (kept); a ruler being drawn -> dropped; paint/erase -> stops
+  //   the brush (a cluster painted from scratch with nothing painted yet is dropped); ruler mode ->
+  //   off; an open cluster -> Back (closed without a decision); a maximized view -> restored.
   const escape = () => {
     if (painting) { endPaint(); return; }
     if (rulerDraw || rulerEdit) { rulerDraw = null; rulerEdit = null; drawAll(); return; }
     if (edit && brush !== "none") {
-      if (edit.kind === "paint" && st.undoDepth() <= edit.undoDepth) cancelEdit();
+      if (edit.ce.m < 0 && !edit.ce.edited) back();
       else setBrush("none");
       return;
     }
     if (rulerMode) { setRulerMode(false); return; }
-    if (edit) { cancelEdit(); return; }
-    if (removeMode) { setRemoveMode(false); return; }
+    if (edit) { if (editChanged()) toast("changes dropped (the cluster was not decided)"); back(); return; }
     if (max3d) { setMax3d(false); return; }
     if (maxView) setMax(null);
   };
@@ -1541,9 +1428,7 @@ async function main() {
     // paint/erase: the first click already dabbed; take it back
     const cs = clickStroke;
     clickStroke = null;
-    if (cs && performance.now() - cs.t < 700 && cs.after > cs.before && st.undoDepth() === cs.after) {
-      st.undoLast(); residAll(); refreshLarge(); renderAnat();
-    }
+    if (cs && edit && performance.now() - cs.t < 700 && edit.ce.steps === cs.steps) { edit.ce.undo(); editStamp++; }
     setMax(maxView === o ? null : o);
   };
 
@@ -1564,9 +1449,7 @@ async function main() {
         onDoubleClick: () => { onDoubleClick(o); return true; },
         onLeftGrab: (u, v) => {
           if (brush !== "none" && edit) {
-            lockForBrush();
-            strokeDepth0 = st.undoDepth();
-            st.beginStroke(brush === "erase" ? "erase stroke" : "paint stroke");
+            edit.ce.beginStroke();
             painting = o; lastDab = null;
             document.body.classList.add("painting");
             paintAt(o, u, v); return true;
@@ -1614,7 +1497,7 @@ async function main() {
         onLeftDrop: (movedPx) => {
           if (painting) {
             endPaint();
-            clickStroke = movedPx < 4 ? { t: performance.now(), before: strokeDepth0, after: st.undoDepth() } : null;
+            clickStroke = movedPx < 4 && edit ? { t: performance.now(), steps: edit.ce.steps } : null;
             return;
           }
           const e = rulerEdit;
@@ -1672,22 +1555,21 @@ async function main() {
     });
     // every press starts as nobody's (capture: before slice-control's handler marks a ruler's)
     ov[o].addEventListener("pointerdown", () => { rulerConsumed = false; }, { capture: true });
-    let down: { x: number; y: number; t: number; alt: boolean } | null = null;
+    let down: { x: number; y: number; t: number } | null = null;
     ov[o].addEventListener("pointerdown", (e) => {
-      if (e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey) down = { x: e.clientX, y: e.clientY, t: performance.now(), alt: e.altKey };
+      if (e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey) down = { x: e.clientX, y: e.clientY, t: performance.now() };
     });
     ov[o].addEventListener("pointerup", (e) => {
       if (swallowUp) { swallowUp = false; down = null; return; }       // the second half of a double-click
       if (!down || e.button !== 0) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-      const t0 = down.t, quick = performance.now() - t0 < 600;
-      const alt = down.alt;
+      const tDown = down.t, quick = performance.now() - tDown < 600;
       down = null;
       if (moved > 4 || !quick || brush !== "none" || rulerConsumed || rulerMode) return;
       const r = ov[o].getBoundingClientRect();
       const ras = slice.viewToRas(o, off[o], (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, r.width / r.height);
       clearTimeout(clickTimer);
-      clickTimer = setTimeout(() => { clickTimer = 0; handleClick(o, rasToIjk(ras), ras, alt); }, Math.max(0, 360 - (performance.now() - t0)));
+      clickTimer = setTimeout(() => { clickTimer = 0; handleClick(o, rasToIjk(ras), ras); }, Math.max(0, 360 - (performance.now() - tDown)));
     });
   }
   globalThis.addEventListener("resize", () => drawAll());
@@ -1704,8 +1586,8 @@ async function main() {
     const el = document.activeElement as HTMLInputElement | null;
     const tag = (el?.tagName ?? "").toLowerCase();
     const typing = tag === "textarea" || (tag === "input" && el!.type !== "range" && el!.type !== "checkbox");
-    // Esc always gets out: from a text box (the notes, the candidate sizes) it first leaves the
-    // box; otherwise it steps out of the innermost mode (escape())
+    // Esc always gets out: from a text box (the notes, the floor) it first leaves the box;
+    // otherwise it steps out of the innermost mode (escape())
     if (e.key === "Escape") {
       e.preventDefault();
       if (typing) { el!.blur(); return; }
@@ -1714,22 +1596,23 @@ async function main() {
       return;
     }
     if (typing) return;
-    if (tag === "button" && e.key === " ") { e.preventDefault(); }
+    if ((tag === "button" || tag === "select") && (e.key === " " || e.key === "Enter")) { e.preventDefault(); (el as HTMLElement).blur(); }
     const k = e.key;
     if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
     if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "s") { e.preventDefault(); save(false); return; }
     if (k === "ArrowUp" || k === "ArrowDown" || k === "PageUp" || k === "PageDown") {
       if (tag === "input") el!.blur();         // arrows always move slices, never a focused slider
       e.preventDefault();
-      const n = (k === "PageUp" || k === "PageDown" ? 10 : 1) * (k === "ArrowUp" || k === "PageUp" ? 1 : -1);
-      step(activeView, n);
+      const d = (k === "PageUp" || k === "PageDown" ? 10 : 1) * (k === "ArrowUp" || k === "PageUp" ? 1 : -1);
+      step(activeView, d);
       return;
     }
     const digit = /^Digit([1-4])$/.exec(e.code);
-    if (digit) {
+    if (digit && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       const bit = +digit[1] - 1;
-      if (e.shiftKey) clearAnat(bit); else setAnatomy(bit);
+      if (!edit) { toast(`Open a cluster first (n) — ${bit + 1} accepts it as ${anatName(bit)}`); return; }
+      accept(bit);
       return;
     }
     if (e.metaKey || e.ctrlKey) return;
@@ -1740,56 +1623,40 @@ async function main() {
       return;
     }
     switch (k) {
-      case "Enter": finishEdit(); break;
-      case "r": setRemoveMode(!removeMode); break;
+      case "Enter": case "a": if (edit) accept(); else stepCluster(1); break;
+      case "r": reject(); break;
+      case "n": stepCluster(1); break;
+      case "p": stepCluster(-1); break;
+      case "]": stepTab(1); break;
+      case "[": stepTab(-1); break;
       case "c": setRulerMode(!rulerMode); break;
       case "o": setOutlineMode(!outlineMode); break;
+      case "x": ($("show-rej") as HTMLInputElement).click(); break;
       case "Delete": case "Backspace": {
         // the ruler under the pointer, else the one last drawn / moved / picked
-        const n = rulerHover?.n ?? rulerSel;
-        if (n == null || !deleteRuler(n)) return;
+        const rn = rulerHover?.n ?? rulerSel;
+        if (rn == null || !deleteRuler(rn)) return;
         break;
       }
-      case "k": keepNode(); break;
       case "b": setBrush(brush === "paint" ? "none" : "paint"); break;
-      case "e": setBrush(brush === "erase" ? "none" : "erase"); break;
+      case "e": if (!edit) { toast("Open a cluster first: erase takes voxels out of it"); break; } setBrush(brush === "erase" ? "none" : "erase"); break;
       case "u": undo(); break;
-      case "n": gotoCandidate(candCur + 1); break;
-      case "p": gotoCandidate(candCur - 1); break;
       case "z": toggleWhole(); break;
       case "s": save(false); break;
-      case "m": ($("ly-model") as HTMLInputElement).click(); break;
-      case "a": ($("ly-added") as HTMLInputElement).click(); break;
-      case "x": ($("ly-rejected") as HTMLInputElement).click(); break;
-      case "h": ($("ly-heat") as HTMLInputElement).click(); break;
       case "?": globalThis.open("help/cheatsheet.html", "lnq-cheatsheet"); break;
       default: return;
     }
     e.preventDefault();
   });
-  ($("b-paint") as HTMLButtonElement).onclick = () => setBrush(brush === "paint" ? "none" : "paint");
-  ($("b-erase") as HTMLButtonElement).onclick = () => setBrush(brush === "erase" ? "none" : "erase");
-  ($("b-done") as HTMLButtonElement).onclick = () => finishEdit();
-  ($("b-keep") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); keepNode(); };
-  ($("b-cancel") as HTMLButtonElement).onclick = () => cancelEdit();
-  ($("b-remove") as HTMLButtonElement).onclick = () => {
-    const e = edit;
-    if (!e) return;
-    const at = st.selection ? st.ijkOf(st.selection.voxels[0]) : e.seed;
-    st.showPreview(null);
-    setAdjusting(false);
-    st.clearSelection(); edit = null; brush = "none"; renderEdit();
-    const i = st.index(...at);
-    if (st.bitAt(i) >= 0) removeAt(at); else drawAll();
-  };
-  const setRemoveMode = (on: boolean) => {
-    if (on) { finishEdit(); rulerMode = false; }
-    removeMode = on;
-    st.log("remove-mode", { on });
-    renderEdit(); drawAll();
-  };
-  ($("b-remove-mode") as HTMLButtonElement).onclick = () => setRemoveMode(!removeMode);
-  for (const id of ["b-ruler", "b-ruler2"]) ($(id) as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setRulerMode(!rulerMode); };
+  ($("b-paint") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setBrush(brush === "paint" ? "none" : "paint"); };
+  ($("b-erase") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setBrush(brush === "erase" ? "none" : "erase"); };
+  ($("b-disc") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setSphere(false); };
+  ($("b-sphere") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setSphere(true); };
+  ($("b-accept") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); accept(); };
+  ($("b-reject") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); reject(); };
+  ($("b-reset") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); resetCluster(); };
+  ($("b-back") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); escape(); };
+  ($("b-ruler") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setRulerMode(!rulerMode); };
   ($("st-fill") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setOutlineMode(false); };
   ($("st-outline") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setOutlineMode(true); };
   ($("brush") as HTMLInputElement).oninput = () => {
@@ -1808,30 +1675,37 @@ async function main() {
   const save = async (next: boolean) => {
     if (saving) return;
     if (!canWrite) { toast(`view only: ${me.user} cannot save in ${cfg.db}`); return; }
-    finishEdit();
+    if (edit && editChanged()) { toast("Accept, reject or go Back (esc) on the open cluster first"); return; }
+    if (edit) back();
     saving = true;
     const bits = [...st.dirty].sort();
-    // only the rulers changed: they still need a save, so the current anatomy carries them
-    if (rulersDirty && !bits.length) bits.push(activeBit);
+    // only the rulers or the notes changed: they still need a save, so one anatomy carries them
+    if (!bits.length && (rulersDirty || unsaved)) bits.push(typeof tab === "number" ? tab : modelTabs[0]);
     const rulersOut = rulers.map((r) => ({ n: r.n, name: r.name, p1: r.p1, p2: r.p2, length_mm: +rulerLen(r.p1, r.p2).toFixed(2),
       plane: r.plane, slice_ijk: rasToIjk(r.p1)[NORMAL_AXIS[r.plane]], created_at: r.created_at, created_by: r.created_by }));
     try {
       st.log("save", { bits, next });
-      const large = st.largeComponents(fpMl);
       $("save-state").textContent = "saving…";
       const evBytes = new TextEncoder().encode(st.events.map((e) => JSON.stringify(e)).join("\n") + "\n");
       const evBlob = await putBlob(cfg, await sha256Hex(evBytes), evBytes, `${caseId}_events.jsonl`, "application/x-ndjson");
       const rej = await rejectedNrrd(st);
       const rejBlob = rej ? await putBlob(cfg, await sha256Hex(rej.bytes), rej.bytes, `${caseId}_rejected.seg.nrrd`, "application/octet-stream") : null;
+      // the whole case's decisions (every cluster's voxels as runs): one blob, in every anatomy saved
+      const reviewDoc = rv.serialize();
+      const rvBytes = new TextEncoder().encode(JSON.stringify(reviewDoc));
+      const rvBlob = await putBlob(cfg, await sha256Hex(rvBytes), rvBytes, `${caseId}_review.json`, "application/json");
       const saved: string[] = [];
       for (const bit of bits) {
-        const md = models[st.slotOf(bit)];
+        const md = models[st.slotOf(bit)], slot = st.slotOf(bit);
         const proj = cfg.projects[md.anatomy];
+        if (!proj) continue;
         const seg = await segNrrd(st, bit);
         const segBlob = await putBlob(cfg, await sha256Hex(seg.bytes), seg.bytes, `${caseId}_${md.anatomy}.seg.nrrd`, "application/octet-stream");
-        const nodes = st.nodes.filter((n) => n.bit === bit).map((n) => ({ ...n, p_lo: n.code != null ? pLo(n.code) : null }));
-        const mk = new TextEncoder().encode(markupsJson(st, bit, nodes));
+        const mine = rv.decided.filter((c) => c.anatomy === bit || c.model === slot);
+        const mk = new TextEncoder().encode(markupsJson(st, bit, mine));
         const mkBlob = await putBlob(cfg, await sha256Hex(mk), mk, `${caseId}_${md.anatomy}.mrk.json`, "application/json");
+        const pg = rv.progress(bit);
+        const done = complete[bit] && pg.unset === 0;
         const head = await headAnnotation(proj.project_id, caseId);
         const v = ((head?.version as number) ?? 0) + 1;
         const id = `annotation:lnqweb.${proj.project_id.slice(8, 16)}.${caseId}.v${String(v).padStart(3, "0")}`;
@@ -1839,22 +1713,25 @@ async function main() {
           _id: id, type: "Annotation", name: `${caseId} ${md.anatomy} v${v}`, version: v,
           predecessor: head?._id ?? null, created_at: new Date().toISOString(), created_by: cfg.user,
           project_id: proj.project_id, case_id: caseId, study_uid: null,
-          status: complete[bit] ? "approved" : "in_progress",
+          status: done ? "approved" : "in_progress",
           producer: { kind: "manual", label: `lnq-annotate-web ${APP_VERSION}`, model_generation_id: null },
           notes: ($("notes") as HTMLTextAreaElement).value,
           // each ref names the attachment its blob really has (another case may have stored the same bytes first)
           seg_ref: { blob_id: segBlob.id, attachment: segBlob.attachment }, markups_ref: { blob_id: mkBlob.id, attachment: mkBlob.attachment },
           events_ref: { blob_id: evBlob.id, attachment: evBlob.attachment },
           rejected_ref: rejBlob ? { blob_id: rejBlob.id, attachment: rejBlob.attachment, voxels: rej!.voxels } : null,
-          anatomy: md.anatomy, model: md.model, complete: complete[bit], cleared: st.cleared.has(bit) || st.muted[st.slotOf(bit)],
+          review_ref: { blob_id: rvBlob.id, attachment: rvBlob.attachment },
+          anatomy: md.anatomy, model: md.model, complete: done,
           voxels: seg.voxels, ml: +seg.ml.toFixed(3), extent_ijk: seg.extent,
-          nodes, candidate_threshold: { code: candCode, p_lo: pLo(candCode) }, rulers: rulersOut,
-          large_outputs: {
-            flag_ml: fpMl,
-            components: large.filter((l) => l.bit === bit).map((l) => ({ ml: +l.ml.toFixed(2), voxels: l.voxels, rep_ijk: l.rep,
-              bbox_ijk: { lo: l.lo, hi: l.hi }, decision: l.removed ? "removed" : l.kept ? "kept" : "unreviewed" })),
-            unreviewed: large.filter((l) => l.bit === bit && !l.kept && !l.removed).length,
+          review: {
+            schema: 2, threshold: { code: rv.thr[slot], p_lo: pLo(rv.thr[slot]) }, floor_ml: rv.floorMl,
+            accepted: mine.filter((c) => c.status === "accepted" && c.anatomy === bit).length,
+            rejected: mine.filter((c) => c.status === "rejected").length,
+            reassigned_out: mine.filter((c) => c.status === "accepted" && c.anatomy !== bit).length,
+            reassigned_in: mine.filter((c) => c.status === "accepted" && c.anatomy === bit && c.model >= 0 && c.model !== slot).length,
+            unset: pg.unset, hidden_small: rv.unset(slot).hidden,
           },
+          rulers: rulersOut,
           quant: meta.quant.id, timing: { opened_at: openedAt, saved_at: new Date().toISOString(), active_s: activeSeconds() },
           app_version: APP_VERSION, payload: { version: "v1", worker_version: meta.worker_version, seg0_sha256: meta.seg0.sha256 },
           dev: cfg.dev,
@@ -1863,7 +1740,6 @@ async function main() {
         st.dirty.delete(bit);
       }
       st.dirty.clear();
-      st.rejDirty = false;
       if (saved.length) rulersDirty = false;
       unsaved = false;
       $("save-state").textContent = saved.length ? `saved ${saved.join(", ")} · ${new Date().toLocaleTimeString()}` : "nothing changed";
@@ -1883,31 +1759,21 @@ async function main() {
   };
   ($("save") as HTMLButtonElement).onclick = () => save(false);
   ($("save-next") as HTMLButtonElement).onclick = () => save(true);
-  ($("undo") as HTMLButtonElement).onclick = () => undo();
+  ($("undo") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); undo(); };
+  ($("notes") as HTMLTextAreaElement).oninput = () => markUnsaved();
   globalThis.addEventListener("beforeunload", (e) => { if (unsaved) e.preventDefault(); });
 
   // ── display controls ─────────────────────────────────────────────────────────
-  const exampleColor = models[st.slotOf(1)]?.color ?? [200, 100, 230];
-  ($("sw-model") as HTMLElement).style.background = hex(exampleColor);
-  ($("sw-model") as HTMLElement).style.opacity = "0.75";
-  ($("sw-added") as HTMLElement).style.background = hex(brighter(exampleColor));
-  const layerBox = (id: string, apply: (on: boolean) => void) => {
-    const el = $(id) as HTMLInputElement;
-    el.onchange = () => { apply(el.checked); st.log("layer", { layer: id, on: el.checked }); el.blur(); drawAll(); };
+  ($("show-rej") as HTMLInputElement).onchange = (e) => {
+    labels.showRejected = (e.target as HTMLInputElement).checked; labels.writePalette();
+    st.log("layer", { rejected: labels.showRejected }); (e.target as HTMLElement).blur(); drawAll();
   };
-  layerBox("ly-heat", (on) => {
-    heatOn = on;
-    if (on && residStale) {
-      // the first time: the whole scan's residual is computed now (a couple of seconds)
-      status("computing the residual heat…");
-      setTimeout(() => { applyHeat(); drawAll(); status(readyMsg()); }, 30);
-      return;
-    }
-    applyHeat();
-  });
-  layerBox("ly-model", (on) => { labels.layers.model = on; labels.writePalette(); });
-  layerBox("ly-added", (on) => { labels.layers.added = on; labels.writePalette(); });
-  layerBox("ly-rejected", (on) => { labels.layers.rejected = on; labels.writePalette(); });
+  ($("show-others") as HTMLInputElement).onchange = (e) => {
+    showOthers = (e.target as HTMLInputElement).checked;
+    st.log("layer", { others: showOthers }); (e.target as HTMLElement).blur();
+    for (let b = 0; b < 4; b++) labels.visible[b] = tab === "finish" || (typeof tab === "number" && (b === tab || showOthers));
+    labels.writePalette(); drawAll();
+  };
   ($("fill") as HTMLInputElement).oninput = (e) => {
     fillOpacity = +(e.target as HTMLInputElement).value / 100;
     if (outlineMode) setOutlineMode(false);           // moving the fill slider means: show the fill
@@ -1928,18 +1794,14 @@ async function main() {
   };
 
   mark("ui-setup");
-  // ── go: the whole scan, the four segmentations only ─────────────────────────
-  staleResid({ lo: [0, 0, 0], hi: st.dims.map((d) => d - 1) });   // the heat is computed when first shown
-  candSlider.value = String(codeToSlider(candCode, TICKS, SLIDER_LO_P));
-  showCandThr(); applyHeat(); applyOverlayStyle();
-  fpSlider.value = String(fpToSlider(fpMl));
-  renderEdit(); renderAnat(); renderRulers(); refreshCandidates();
-  $("large-count").textContent = "checking…";
-  const first = [...meta.auto_points].sort((a, b) => b.voxels - a.voxels)[0];
-  if (first) { focusBox = { lo: first.bbox.lo, hi: first.bbox.hi }; jumpTo(ijkToRas(first.seed_ijk)); focus = ijkToRas(first.seed_ijk); }
+  // ── go: the CT tab, the whole scan, no overlays ──────────────────────────────
+  applyOverlayStyle(); renderRulers();
+  $("b-start").textContent = `Start: ${tabName(modelTabs[0])} ▸`;
+  jumpTo(focus);
   rememberVS(); updateZoomBtn();
-  drawAll();
-  const loadedMsg = `${st.dims.join("×")} · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  applyTabDisplay();
+  const loadedMsg = `${st.dims.join("×")} · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s` +
+    (latest ? " · resumed" : "") + (oldSaves && !latest ? " · an earlier tool's saves are not loaded" : "");
   // prepare the NEXT case in the background so "Save & next" opens it from disk (one worker, low
   // priority, streamed to the cache; only this case and the next one are kept)
   const kk = cfg.cases.indexOf(caseId);
@@ -1961,52 +1823,51 @@ async function main() {
   }
   status(loadedMsg);
   mark("first-frame");
-  // large outputs need one pass over the whole scan (about a second): after the first frame, so
-  // the views show first and the list (and the header's flag) fills in a moment later
-  // (a timer, not requestAnimationFrame: rAF never fires in a hidden or fully covered window)
-  await new Promise((r) => setTimeout(r, 50));
-  refreshLarge(true);
-  mark("large-outputs");
   console.info("LNQ Annotate load timing (ms)", loadTiming);
   st.log("load-timing", loadTiming);
 
-  // test seam (web/test/annotate-smoke.ts)
+  // test seam (web/test/annotate-review.ts, annotate-tools.ts, help/capture-shots.ts)
   (globalThis as unknown as { __lnqa: unknown }).__lnqa = {
-    st, cfg, caseId, save, undo, toggleWhole, me, canWrite, authStats,
+    st, rv, cfg, caseId, save, undo, toggleWhole, me, canWrite, authStats, getDoc, ready: true, loadTiming,
     unsaved: () => unsaved,
-    clickIjk: (ijk: Vec3i, alt = false) => handleClick(null, ijk, ijkToRas(ijk), alt),
-    candidates: () => candList, gotoCandidate,
-    setCandThreshold: (p: number) => { candSlider.value = String(codeToSlider(codeOf(p), TICKS, SLIDER_LO_P)); candSlider.dispatchEvent(new Event("input")); },
+    tab: () => tab, setTab, stepTab, complete: () => [...complete], setComplete,
+    clickIjk: (ijk: Vec3i) => handleClick(null, ijk, ijkToRas(ijk)),
+    rows: () => typeof tab === "number" ? rowsOf(tab).map((c) => ({ key: c.key, id: c.id, status: c.status, anatomy: c.anatomy, model: c.model,
+      voxels: c.voxels.length, ml: rv.ml(c), peakIjk: st.ijkOf(c.peakIdx), lo: c.lo, hi: c.hi })) : [],
+    openKey: (key: string) => { const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : null; if (c) openCluster(c); return !!c; },
+    setThreshold: (p: number) => { thrSlider.value = String(codeToSlider(codeOf(p), TICKS, SLIDER_LO_P)); thrSlider.dispatchEvent(new Event("input")); thrSlider.dispatchEvent(new Event("change")); },
+    threshold: () => typeof tab === "number" ? pLo(rv.thr[st.slotOf(tab)]) : null,
     setExtent: (p: number) => { extSlider.value = String(codeToSlider(codeOf(p), TICKS, SLIDER_LO_P)); applyExtent(); },
-    edit: () => edit && { kind: edit.kind, bit: edit.bit, code: edit.code, locked: edit.locked, voxels: nodeVoxels() },
-    done: finishEdit, cancel: cancelEdit, setRemoveMode, removeMode: () => removeMode, overlaysHidden: () => overlaysHidden,
-    large: () => largeList, gotoLarge, keepNode, keepLarge, removeLarge, restoreLarge, nodeKept, flagsText: () => $("flags").textContent,
-    setFpMl: (v: number) => { fpSlider.value = String(fpToSlider(v)); fpSlider.dispatchEvent(new Event("input")); fpSlider.dispatchEvent(new Event("change")); },
-    fpMl: () => fpMl, adjusting: () => labels.adjusting, extNote: () => $("ext-note").textContent,
-    probeText: (o: Orientation = "axial") => $("p-" + o).textContent, step: (n: number) => step("axial", n), sliceIndex: () => sliceIndex("axial"),
-    getDoc, ready: true, loadTiming,
+    edit: () => edit && { key: edit.c.key, id: edit.c.id, status: edit.c.status, bit: edit.bit, code: edit.ce.code, locked: edit.ce.locked,
+      edited: edit.ce.edited, steps: edit.ce.steps, voxels: extentVoxels(), lifted: !!edit.lifted },
+    accept, reject, back, resetCluster, quickDecide: (key: string, s: "accepted" | "rejected") => {
+      const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : null; if (c) quickDecide(c, s); return !!c;
+    },
+    stepCluster, overlaysHidden: () => overlaysHidden, toggleOverlays,
+    candLoops: (o: Orientation = "axial") => loopsOf(o, candCache, candStamp, candBox, CAND)?.loops.length ?? 0,
+    antsLoops: (o: Orientation = "axial") => antsOf(o)?.loops.length ?? 0,
+    probeText: (o: Orientation = "axial") => $("p-" + o).textContent, step: (k: number) => step("axial", k), sliceIndex: () => sliceIndex("axial"),
     /** Page (CSS px) position of a voxel in a view: the user-guide screenshots point arrows at it. */
     screenOf: (o: Orientation, ijk: Vec3i) => {
       const r = ov[o].getBoundingClientRect();
-      const q = slice.rasToView(o, off[o], ijkToRas(ijk), r.width / r.height);
-      return [r.left + q.u * r.width, r.top + q.v * r.height];
+      const qq = slice.rasToView(o, off[o], ijkToRas(ijk), r.width / r.height);
+      return [r.left + qq.u * r.width, r.top + qq.v * r.height];
     },
     sliceTo: (ijk: Vec3i) => { jumpTo(ijkToRas(ijk)); drawAll(); },
-    toggleOverlays, setBrush: (b: "none" | "paint" | "erase") => setBrush(b), brush: () => brush, painting: () => painting,
+    setBrush: (b: "none" | "paint" | "erase") => setBrush(b), brush: () => brush, painting: () => painting, setSphere, sphere: () => sphere,
     rulers: () => rulers.map((r) => ({ ...r, mm: +rulerLen(r.p1, r.p2).toFixed(2) })), rulerMode: () => rulerMode, setRulerMode,
     rulerSel: () => rulerSel, rulersDirty: () => rulersDirty, gotoRuler, deleteRuler,
     maxView: () => maxView, max3d: () => max3d, setMax, setMax3d, outlineMode: () => outlineMode, setOutlineMode,
-    /** Marching-ants loops on a view's slice (0 when there is no preview there). */
-    antsLoops: (o: Orientation = "axial") => antsOf(o)?.loops.length ?? 0,
     jumpMark: () => jumpMark && { ijk: rasToIjk(jumpMark.ras), live: performance.now() < jumpMark.until },
     /** The 3D view's pick at (u, v) in [0, 1] (RAS, or null for no surface there). */
-    pick3d: async (u: number, v: number) => { draw3d(); return await scene.pick(u, v); },
+    pick3d: async (u: number, v: number) => await view3d.pick(u, v),
+    view3d,
     offsets: () => ({ ...off }), sliceIndexOf: (o: Orientation) => sliceIndex(o),
     /** Page (CSS px) position of an RAS point in a view. */
     screenOfRas: (o: Orientation, ras: Vec3) => {
       const r = ov[o].getBoundingClientRect();
-      const q = slice.rasToView(o, off[o], ras, r.width / r.height);
-      return [r.left + q.u * r.width, r.top + q.v * r.height];
+      const qq = slice.rasToView(o, off[o], ras, r.width / r.height);
+      return [r.left + qq.u * r.width, r.top + qq.v * r.height];
     },
   };
 }
