@@ -167,6 +167,15 @@ Results as of 2026-12-24: all of the above pass. `clustersAt` matches SimpleITK 
 components; on MED_LYMPH_087 a whole-scan labelling takes at most 174 ms (abdominopelvic at
 p ≥ 1e-6, 11 M voxels), and its 4 L cluster equals a dense BFS exactly.
 
+**Reader studies (2026-12-25).** `config.readers[user] = {label, projects}` gives a reader projects
+of their own. A signed-in user listed there saves into those projects instead of the main round's,
+so a second reader's chains never mix with the main annotator's.
+- **Header:** it shows which study the page saves into.
+- **Main round:** `?round=main` shows it, view only.
+- **First use:** Steve's non-expert reads of the 90 NIH cases. The projects come from
+  `SlicerLNQ-Chronicler bin/setup-annotate-projects.py --reader pieper`, and the experiment is in
+  `SlicerLNQ-Chronicler/docs/nih-reader-study.md`.
+
 **Not yet:**
 - A split tool for confluent clusters (the JEI valley splitter, `CaseState.splitBasin`, is kept).
 - Landmark-based class suggestion (e.g. TotalSegmentator bones: femur versus scapula).
