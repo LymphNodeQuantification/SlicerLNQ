@@ -81,6 +81,10 @@
   #tabs button .tc { font-size:10.5px; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap; }
   #tabs button.cur { border:2px solid var(--accent); padding:3px 5px; background:#232e40; color:var(--ink); }
   #tabs button.done .tc { color:var(--ok); }
+  /* Decisions and Finish: two one-line buttons stacked in one cell, so the bar stays two rows */
+  #tabs .meta { display:flex; flex-direction:column; gap:3px; min-width:0; }
+  #tabs .meta button { flex:1; flex-direction:row; align-items:center; justify-content:space-between; gap:6px; padding:1px 6px; }
+  #tabs .meta button.cur { padding:0 5px; }
   .pane { display:none; }
   .pane.cur { display:block; }
   .pane p { margin:0 0 6px; color:var(--dim); font-size:12px; }
@@ -94,11 +98,23 @@
   #e-class button.on { background:#2a3550; color:var(--ink); border-color:#9fb3d0; }
   table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
   td { padding:2px 3px; border-bottom:1px solid #1b2230; }
-  #clist { position:relative; max-height:300px; overflow-y:auto; overflow-x:hidden; border:1px solid var(--line); border-radius:5px; }
-  #clist tr { cursor:pointer; }
-  #clist td { white-space:nowrap; }
-  #clist tr:hover { background:#1b2433; }
-  #clist tr.cur { background:#2a3550; }
+  #clist, #dlist { position:relative; max-height:300px; overflow-y:auto; overflow-x:hidden; border:1px solid var(--line); border-radius:5px; }
+  #dlist { max-height:360px; }
+  #clist tr, #dlist tr { cursor:pointer; }
+  #clist td, #dlist td { white-space:nowrap; }
+  #clist tr:hover, #dlist tr:hover { background:#1b2433; }
+  #clist tr.cur, #dlist tr.cur { background:#2a3550; }
+  #dlist tr.hd td { color:var(--dim); font-size:10.5px; cursor:default; }
+  #dlist tr.hd:hover { background:none; }
+  #dlist tr.checked td { opacity:.5; }
+  #dlist td.flag { color:var(--dim); font-size:10.5px; white-space:normal; line-height:1.15; }
+  td.conf { text-align:center; font-weight:600; }
+  td.conf.c1, td.conf.c2 { color:var(--bad); }
+  td.conf.c3 { color:var(--warn); }
+  td.conf.c0 { color:var(--dim); font-weight:400; }
+  #e-who { margin-top:4px; font-size:11.5px; color:var(--dim); }
+  #e-who b { color:var(--ink); }
+  #e-conf button { padding:1px 7px; }
   #clist td button { padding:0 5px; font-size:11px; }
   .st-unset { color:var(--dim); }
   .st-acc { color:var(--ok); font-weight:600; }
@@ -164,18 +180,23 @@
         <span id="floor-hint">(a 5 mm sphere)</span>
         <select id="sort" style="width:auto;margin-left:auto" title="list order"><option value="size">largest first</option><option value="pos">head to foot</option></select></div>
 
+      <div id="m-edit-slot"></div>
       <div id="edit-box">
         <div id="e-title">—</div>
         <div class="readout" style="margin-top:4px"><span>local threshold <b id="ext-v">—</b></span><span id="ext-size">—</span></div>
         <input type="range" id="extent" min="0" max="1000" value="500" title="this finding's own threshold: the dashed outline shows its extent">
         <div id="e-note" class="muted"></div>
+        <div id="e-who" style="display:none"></div>
         <div class="row" style="margin-top:6px">
           <button id="b-paint" title="b: paint into this finding">Paint <kbd>b</kbd></button>
           <button id="b-erase" title="e: erase from this finding">Erase <kbd>e</kbd></button>
           <button id="b-disc" title="brush on the slice only">Disc</button><button id="b-sphere" title="brush reaching the neighbouring slices too">Sphere</button>
           <input type="range" id="brush" min="1" max="12" value="3" style="width:64px" title="brush radius"><span id="brush-v" class="muted">3 mm</span>
         </div>
-        <div class="row" style="margin-top:8px">
+        <div class="row" id="e-conf" style="margin-top:8px"><span class="muted">confidence</span>
+          <button data-conf="1" title="shift+1: low confidence in this decision">1</button><button data-conf="2" title="shift+2">2</button><button data-conf="3" title="shift+3">3</button><button data-conf="4" title="shift+4">4</button><button data-conf="5" title="shift+5: high confidence in this decision">5</button>
+          <span class="muted">optional · <kbd>⇧1</kbd>–<kbd>5</kbd> · 1 low, 5 high</span></div>
+        <div class="row" style="margin-top:6px">
           <button id="b-accept" class="accept" title="Enter or a: this finding is a lymph node of this class">Accept <kbd>⏎</kbd></button>
           <button id="b-reject" class="reject" title="r: not a lymph node (a false positive)">Reject: false positive <kbd>r</kbd></button>
         </div>
@@ -193,6 +214,17 @@
         <button id="b-complete" title="every finding of this model is decided">Mark complete</button>
         <button id="b-next-tab" style="margin-left:auto">Next ▸</button>
       </div>
+    </section>
+
+    <section class="pane" id="pane-decisions">
+      <h2><span id="d-title">Decisions</span><span class="hint">in the order made · <kbd>n</kbd>/<kbd>p</kbd> step</span></h2>
+      <div class="row muted">confidence
+        <select id="d-cut" style="width:auto" title="show the decisions with a confidence at or below this">
+          <option value="all">any</option><option value="1">≤ 1</option><option value="2">≤ 2</option><option value="3">≤ 3</option><option value="4">≤ 4</option><option value="5">≤ 5</option></select>
+        <label style="margin:0"><input type="checkbox" id="d-unrated"> no confidence too</label></div>
+      <div id="d-sum" class="muted">—</div>
+      <div id="d-edit-slot"></div>
+      <div id="dlist" style="margin-top:6px"><table><tbody id="d-body"></tbody></table></div>
     </section>
 
     <section class="pane" id="pane-finish">

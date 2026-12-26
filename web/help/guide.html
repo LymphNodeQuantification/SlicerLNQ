@@ -29,6 +29,8 @@
     <li><a href="#adjust">Adjusting a finding</a></li>
     <li><a href="#missed">Missed nodes</a></li>
     <li><a href="#finish">Step 4 · Finish and save</a></li>
+    <li><a href="#decisions">The Decisions tab</a></li>
+    <li><a href="#checking">Checking someone's reads</a></li>
     <li><a href="#viewing">Viewing tips</a></li>
     <li><a href="#measure">Measuring with the ruler</a></li>
     <li><a href="#saving">Saving, undo and sign-in</a></li>
@@ -184,20 +186,27 @@ model keeps its own threshold, and it is saved with the case.</p>
       <li>a node of another group: <kbd>1</kbd>–<kbd>4</kbd> or its button accepts it as that group
         (1 axillary, 2 mediastinal, 3 abdominopelvic, 4 inguinal).</li>
     </ul></li>
+  <li><b>How sure are you?</b> (optional) Before you decide, <kbd>shift</kbd>+<kbd>1</kbd> … <kbd>shift</kbd>+<kbd>5</kbd>, or the
+    <b>confidence</b> buttons: 1 = low, 5 = high. The same number again clears it. Leave it empty when there is nothing to say;
+    it is there so the doubtful decisions can be found again, by you or by whoever checks your reads
+    (<a href="#decisions">the Decisions tab</a>).</li>
   <li>The next unset finding opens by itself. Keep going until the tab has none left.</li>
 </ol>
+<p>Every decision also records <b>how long it took</b> (active time since your previous decision, and how long the finding was
+open), and every step you take is kept in the case's log, so a decision can be replayed and checked later.</p>
 <figure class="shot" data-shot="open">
   <div class="frame"><img src="shots/open.webp" alt="An open finding: marching ants around it in the views, the editor in the panel" width="1440" height="900"></div>
   <ol class="callouts">
     <li data-t="nodeax" data-at="180,170" data-label="Its extent: the dashes">What Accept would put in the label.</li>
     <li data-t="nodecor nodesag" data-at="740,330" data-label="Same finding, other views">Check it in every direction.</li>
-    <li data-t="title" data-at="985,250" data-label="The finding">Its group and its decision so far.</li>
-    <li data-t="extent" data-at="985,320" data-label="Local threshold">This finding's own threshold, with its volume (<a href="#adjust">Adjusting</a>).</li>
+    <li data-t="title" data-at="985,275" data-label="The finding">Its group and its decision so far.</li>
+    <li data-t="extent" data-at="985,330" data-label="Local threshold">This finding's own threshold, with its volume (<a href="#adjust">Adjusting</a>).</li>
     <li data-t="paint erase shape" data-at="985,390" data-label="Paint b · Erase e">For edges the threshold can't get right.</li>
-    <li data-t="accept reject" data-at="985,445" data-label="Accept ⏎ · Reject r">Your decision.</li>
-    <li data-t="classes" data-at="985,495" data-label="Accept as another group (1–4)">When the model gave it the wrong group.</li>
-    <li data-t="back" data-at="985,540" data-label="Back esc">Close it without deciding.</li>
-    <li data-t="row" data-at="985,665" data-label="Its row">Highlighted in the list.</li>
+    <li data-t="conf" data-at="985,447" data-label="Confidence ⇧1–5">Optional: how sure you are, 1 low to 5 high.</li>
+    <li data-t="accept reject" data-at="985,490" data-label="Accept ⏎ · Reject r">Your decision.</li>
+    <li data-t="classes" data-at="985,533" data-label="Accept as another group (1–4)">When the model gave it the wrong group.</li>
+    <li data-t="back" data-at="985,576" data-label="Back esc">Close it without deciding.</li>
+    <li data-t="row" data-at="985,720" data-label="Its row">Highlighted in the list.</li>
     <li data-t="view3d" data-at="900,640" data-label="Bright in 3D">The open finding stands out.</li>
     <li data-t="banner" data-at="200,790" data-label="Mode and keys">What you are doing and the keys that apply.</li>
   </ol>
@@ -205,7 +214,7 @@ model keeps its own threshold, and it is saved with the case.</p>
 <p>The list shows every decision. Decided findings get a number (<b>#1</b>, <b>#2</b>…). A finding you move to
 another group shows <b>→ inguinal</b> here and <b>✓ from abd/pelvic</b> in the inguinal tab.</p>
 <figure class="shot side" data-shot="decided" data-margin="0 0 250 0" data-fs="15">
-  <div class="frame"><img src="shots/decided.webp" alt="The list after four decisions" width="312" height="593"></div>
+  <div class="frame"><img src="shots/decided.webp" alt="The list after four decisions" width="312" height="596"></div>
   <ol class="callouts">
     <li data-t="tabcount" data-at="440,60" data-label="Decided / total">Per model, in its tab.</li>
     <li data-t="thrn" data-at="440,160" data-label="Counts">Unset, decided, too small to list.</li>
@@ -218,7 +227,8 @@ another group shows <b>→ inguinal</b> here and <b>✓ from abd/pelvic</b> in t
 </figure>
 <h3>Changing your mind</h3>
 <p>Open a decided finding again (click its row or click it in a view) and decide again: Accept, Reject, another group,
-or <b>Reset to unset</b>. <kbd>u</kbd> undoes the last decision.</p>
+or <b>Reset to unset</b>. <kbd>u</kbd> undoes the last decision. To change only your confidence in a decision, open it, press
+<kbd>shift</kbd>+the number, then the same decision again (<kbd>⏎</kbd>): it keeps its place and its time.</p>
 <div class="note"><p><b>Decided findings are frozen.</b> Moving the threshold afterwards re-forms only the unset ones,
 and a decided finding never merges with a new one. One voxel belongs to at most one group: once accepted, it is out
 of every other model's findings too.</p></div>
@@ -278,7 +288,7 @@ then Accept. Either way it joins the list.</p>
   <li>Add a note if useful, then <b>Save &amp; next</b>.</li>
 </ul>
 <figure class="shot side" data-shot="finish" data-margin="0 0 260 0" data-fs="15">
-  <div class="frame"><img src="shots/finish.webp" alt="The Finish tab, Display options and the Case section" width="323" height="696"></div>
+  <div class="frame"><img src="shots/finish.webp" alt="The Finish tab, Display options and the Case section" width="323" height="699"></div>
   <ol class="callouts">
     <li data-t="finishtab" data-at="460,40" data-label="Finish">A tick in a tab means that group is complete.</li>
     <li data-t="mark" data-at="460,105" data-label="mark">Mark one group complete (nothing unset).</li>
@@ -294,7 +304,45 @@ then Accept. Either way it joins the list.</p>
   </ol>
 </figure>
 
-<h2 id="viewing">11 · Viewing tips</h2>
+<h2 id="decisions">11 · The Decisions tab</h2>
+<p>Every decision of the case, in the order it was made, whichever tab it was made in: its group, the decision, volume,
+confidence, the time it took and who made it. Use it to look again at the ones you were unsure of.</p>
+<ul>
+  <li><b>confidence</b> narrows the list to the decisions at or below a cutoff (≤ 3, say). <b>no confidence too</b> adds the
+    ones without a rating.</li>
+  <li>Click a row (or <kbd>n</kbd> / <kbd>p</kbd>) to open that finding here; decide it again, or change its confidence.</li>
+</ul>
+<figure class="shot side" data-shot="decisions" data-margin="0 0 270 0" data-fs="15">
+  <div class="frame"><img src="shots/decisions.webp" alt="The Decisions tab with one decision open" width="312" height="686"></div>
+  <ol class="callouts">
+    <li data-t="dtab" data-at="440,40" data-label="Decisions">Next to Finish; the number of decisions.</li>
+    <li data-t="cut unrated" data-at="440,140" data-label="Filter">Confidence at or below a cutoff; unrated too.</li>
+    <li data-t="who" data-at="440,300" data-label="Who decided, how sure, how long">And what it replaced, and who agreed.</li>
+    <li data-t="conf" data-at="440,390" data-label="Confidence">Change it: the number, then the same decision.</li>
+    <li data-t="hd" data-at="440,560" data-label="In the order made">#, finding, decision, mL, confidence, time.</li>
+    <li data-t="confcell" data-at="440,620" data-label="Low ones in red">1–2 red, 3 orange, none grey.</li>
+  </ol>
+</figure>
+
+<h2 id="checking">12 · Checking someone's reads</h2>
+<p>An expert can go through another reader's decisions (Steve's non-expert reads of the NIH cases, for example) and agree
+with them or correct them, starting with the ones the reader was least sure of.</p>
+<ol class="steps">
+  <li>On the worklist, click <b>check pieper's reads</b> (the header shows <b>checking pieper's reads</b>). Open a case.</li>
+  <li>The case opens on the <b>Decisions</b> tab, filtered to <b>confidence ≤ 3</b>. Change the cutoff as you like; the page
+    remembers it.</li>
+  <li><kbd>n</kbd> opens the first decision not checked yet. The editor says what the reader decided, how sure they were and how
+    long it took.</li>
+  <li><b>Agree</b> (<kbd>⏎</kbd>, or <kbd>r</kbd> on a reject): the decision stays the reader's, and your agreement is recorded with it.
+    Anything else (Reject, another group, a changed extent) <b>overrides</b> it: the decision becomes yours, and the reader's stays
+    in its history. You can add your own confidence the same way.</li>
+  <li>The next one opens by itself. When none is left, Save (or Save &amp; next).</li>
+</ol>
+<div class="note"><p><b>Nothing of the reader's is lost.</b> Your save is the next version of the reader's record, by you; the
+reader's own version is unchanged. Each decision keeps who made it, its confidence and time, what it replaced, and who
+agreed with it. The worklist shows, per case, how many were rated low, agreed with and overridden.</p></div>
+
+<h2 id="viewing">13 · Viewing tips</h2>
 <table class="keys">
   <tr><th>To</th><th>Do</th></tr>
   <tr><td>Step slices</td><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd> (×10), or the mouse wheel. They act on the view under the mouse.</td></tr>
@@ -309,7 +357,7 @@ then Accept. Either way it joins the list.</p>
   <tr><td>Read a voxel</td><td>Hover: HU, which finding, and each model's probability.</td></tr>
 </table>
 
-<h2 id="measure">12 · Measuring with the ruler</h2>
+<h2 id="measure">14 · Measuring with the ruler</h2>
 <ol class="steps">
   <li>Press <kbd>c</kbd> (or <b>Ruler</b>). The banner says <b>RULER</b>; clicks no longer open findings.</li>
   <li>Drag across the node in any view. The length shows as you drag; let go to keep it.</li>
@@ -329,7 +377,7 @@ then Accept. Either way it joins the list.</p>
 </figure>
 <p>A ruler's ends and line can be dragged in any mode except painting. Rulers are saved with the case and come back when you reopen it.</p>
 
-<h2 id="saving">13 · Saving, undo and sign-in</h2>
+<h2 id="saving">15 · Saving, undo and sign-in</h2>
 <ul>
   <li><b>Save</b> (<kbd>s</kbd> or <kbd>⌘S</kbd>) writes a new version of every anatomy you changed. Nothing is overwritten:
     earlier versions stay, and your name and the time are recorded.</li>
@@ -346,7 +394,7 @@ then Accept. Either way it joins the list.</p>
   </ol>
 </figure>
 
-<h2 id="trouble">14 · Troubleshooting</h2>
+<h2 id="trouble">16 · Troubleshooting</h2>
 <table class="keys">
   <tr><th>Problem</th><th>What to do</th></tr>
   <tr><td>"WebGPU not available"</td><td>Use current Chrome or Edge (or Safari 26). Make sure hardware acceleration is on in the browser settings.</td></tr>

@@ -17,11 +17,24 @@
  * Clusters smaller than the floor (a 5 mm sphere, 0.065 mL, by default: Tagwa's 5 mm criterion)
  * are not listed and stay out of the label. An anatomy is complete when its list has no unset
  * cluster left.
+ *
+ * Every decision keeps what is needed to replay and check it (Steve, 2026-12-26): how long it took
+ * (active seconds since the previous decision, and while the finding was open), an optional
+ * confidence 1 (low) .. 5 (high), the decisions it replaced (history: an override never erases the
+ * original), and who has checked it and agreed (checks).
  */
 import { CAND, type CaseState, DECIDED, type GrowResult, PREVIEW, type RawCluster, REJ, SEL, type Vec3i } from "./case-state.ts";
 import { codeOf, pLo } from "./quant.ts";
 
 export type Status = "unset" | "accepted" | "rejected";
+
+/** An earlier decision on a cluster, kept when it is decided again (by its author or a checker). */
+export interface Prior {
+  status: "accepted" | "rejected"; anatomy: number; by: string; confidence: number | null;
+  decidedAt: number; timeS: number; openS: number; voxels: number; code: number; checks: Check[];
+}
+/** Someone other than the author looked at a decision and agreed with it. */
+export interface Check { by: string; at: number; confidence: number | null; timeS: number; openS: number }
 
 export interface Cluster {
   /** Case-wide number of a decided cluster (1, 2, ...); 0 while unset. */
@@ -51,7 +64,21 @@ export interface Cluster {
   bulk: boolean;
   decidedAt: number;
   by: string;
+  /** The author's confidence in the decision, 1 (low) .. 5 (high); null when not given. */
+  confidence: number | null;
+  /** Active seconds since the previous decision (a bulk decision's share of its time). */
+  timeS: number;
+  /** Active seconds the cluster was open in the editor before the decision (0: decided from the list). */
+  openS: number;
+  /** Earlier decisions on this cluster, oldest first. */
+  history: Prior[];
+  /** Checkers who agreed with the decision as it stands. */
+  checks: Check[];
 }
+
+const round1 = (ms: number) => Math.round(ms / 100) / 10;
+/** The fields of a new, undecided cluster. */
+const UNDECIDED = { decidedAt: 0, by: "", confidence: null, timeS: 0, openS: 0, history: [] as Prior[], checks: [] as Check[] };
 
 /** A decided cluster taken out of the decisions while it is edited (restored on Back). */
 export interface Lifted { cluster: Cluster; old: Uint8Array; before: Cluster[] }
@@ -72,6 +99,8 @@ export class Review {
   private cache: (UnsetCache | null)[];
   private cand: Int32Array[] = [];
   candModel = -1;
+  /** When this session's previous decision (or check) was made; 0 before the first. */
+  lastT = 0;
 
   constructor(readonly st: CaseState, public user: string) {
     this.thr = st.models.map(() => codeOf(DEFAULT_THRESHOLD_P));
@@ -96,7 +125,8 @@ export class Review {
   }
   private fromRaw(x: RawCluster, m: number, bit: number, code: number): Cluster {
     return { id: 0, key: `m${m}:${x.peakIdx}`, model: m, anatomy: bit, status: "unset", voxels: x.voxels, peak: x.peak,
-      peakIdx: x.peakIdx, lo: x.lo, hi: x.hi, code, local: false, edited: false, added: false, bulk: false, decidedAt: 0, by: "" };
+      peakIdx: x.peakIdx, lo: x.lo, hi: x.hi, code, local: false, edited: false, added: false, bulk: false, ...UNDECIDED,
+      history: [], checks: [] };
   }
 
   /** What the tab of anatomy `bit` lists: its model's unset clusters, and every decided cluster
@@ -123,6 +153,22 @@ export class Review {
     for (const c of this.unset(m).list) { st.setBits(c.voxels, CAND, 0); this.cand.push(c.voxels); }
   }
 
+  /** Active ms since this session's previous decision or check (or since the session began), and
+   *  the time now, which becomes the previous decision's time. */
+  private took(): { ms: number; now: number } {
+    const now = this.st.clock();
+    const from = this.lastT || (this.st.events[0]?.t ?? now);
+    this.lastT = now;
+    return { ms: this.st.activeMs(from, now), now };
+  }
+  /** Every decision, in the order first made (a re-decided cluster keeps its first decision's place).
+   *  `open`: a decided cluster lifted out for editing, listed in its place meanwhile. */
+  inOrder(open?: Cluster | null): Cluster[] {
+    const first = (c: Cluster) => c.history.length ? c.history[0].decidedAt : c.decidedAt;
+    const all = open && !this.decided.includes(open) ? [...this.decided, open] : [...this.decided];
+    return all.sort((a, b) => first(a) - first(b) || a.id - b.id);
+  }
+
   // ── decisions (each one undo step) ─────────────────────────────────────────────
   /**
    * Decide a cluster: its voxels (the extent it has now) become `status`, in anatomy `bit` when
@@ -130,7 +176,8 @@ export class Review {
    * covers its original voxels too and restores the original decision.
    */
   decide(c: Cluster, voxels: Int32Array, status: "accepted" | "rejected", bit: number,
-    opts: { code?: number; edited?: boolean; added?: boolean; bulk?: boolean; lifted?: Lifted | null } = {}): Cluster | null {
+    opts: { code?: number; edited?: boolean; added?: boolean; bulk?: boolean; lifted?: Lifted | null;
+      confidence?: number | null; openS?: number } = {}): Cluster | null {
     const st = this.st;
     if (!voxels.length) return null;
     const lifted = opts.lifted ?? null;
@@ -155,17 +202,23 @@ export class Review {
     const pk = m >= 0 ? st.peakIn(m, voxels) : { code: 0, i: voxels[0] };
     const b = st.bbox(voxels)!;
     const id = lifted ? lifted.cluster.id : this.nextId++;
+    const t = this.took();
+    const was = lifted?.cluster;
     const d: Cluster = {
       id, key: `c${id}`, model: m, anatomy: status === "accepted" ? bit : (m >= 0 ? st.models[m].bit : bit), status, voxels,
       peak: pk.code, peakIdx: pk.i, lo: b.lo, hi: b.hi, code,
       local: m >= 0 && code !== this.thr[m], edited: !!opts.edited || c.edited, added: !!opts.added || c.added,
-      bulk: !!opts.bulk, decidedAt: Date.now(), by: this.user,
+      bulk: !!opts.bulk, decidedAt: t.now, by: this.user,
+      confidence: validConfidence(opts.confidence), timeS: round1(t.ms), openS: opts.openS ?? 0,
+      history: was ? [...was.history, priorOf(was)] : [], checks: [],
     };
     this.decided = [...this.decided, d];
     this.markDirty(d, c, lifted?.cluster);
     this.invalidate();
     st.log("decide", { id, status, anatomy: d.anatomy, model: m >= 0 ? st.models[m].model : null, voxels: voxels.length,
-      code, p: pLo(code), edited: d.edited, added: d.added, relifted: !!lifted, key: c.key });
+      code, p: pLo(code), edited: d.edited, added: d.added, relifted: !!lifted, key: c.key,
+      confidence: d.confidence, time_s: d.timeS, open_s: d.openS,
+      ...(was ? { replaced: { status: was.status, anatomy: was.anatomy, by: was.by, confidence: was.confidence } } : {}) });
     return d;
   }
 
@@ -183,16 +236,51 @@ export class Review {
     st.record("accept the rest", all, () => { this.decided = before; this.invalidate(); });
     const bit = st.models[m].bit;
     const add: Cluster[] = [];
+    const t = this.took(), share = round1(t.ms / list.length);
     for (const c of list) {
       st.setBits(c.voxels, 1 << bit, DECIDED | CAND | PREVIEW);
       const id = this.nextId++;
-      add.push({ ...c, id, key: `c${id}`, status: "accepted", anatomy: bit, bulk: true, decidedAt: Date.now(), by: this.user });
+      add.push({ ...c, id, key: `c${id}`, status: "accepted", anatomy: bit, bulk: true, decidedAt: t.now, by: this.user,
+        confidence: null, timeS: share, openS: 0, history: [], checks: [] });
     }
     this.decided = [...this.decided, ...add];
     st.dirty.add(bit);
     this.invalidate();
-    st.log("accept-rest", { model: st.models[m].model, clusters: list.length, voxels: all.length, code: this.thr[m] });
+    st.log("accept-rest", { model: st.models[m].model, clusters: list.length, voxels: all.length, code: this.thr[m],
+      time_s: round1(t.ms) });
     return list.length;
+  }
+
+  /** Agree with someone else's decision, as it stands (its voxels and class unchanged). One undo step. */
+  check(c: Cluster, opts: { confidence?: number | null; openS?: number } = {}): Cluster | null {
+    const st = this.st;
+    const k = this.decided.indexOf(c);
+    if (k < 0) return null;
+    const before = [...this.decided];
+    st.record("agree", new Int32Array(0), () => { this.decided = before; this.invalidate(); });
+    const t = this.took();
+    const ck: Check = { by: this.user, at: t.now, confidence: validConfidence(opts.confidence), timeS: round1(t.ms), openS: opts.openS ?? 0 };
+    const d: Cluster = { ...c, checks: [...c.checks.filter((x) => x.by !== this.user), ck] };
+    this.decided = this.decided.map((x) => (x === c ? d : x));
+    this.markDirty(d);
+    this.invalidate();
+    st.log("agree", { id: c.id, status: c.status, anatomy: c.anatomy, author: c.by, author_confidence: c.confidence,
+      confidence: ck.confidence, time_s: ck.timeS, open_s: ck.openS });
+    return d;
+  }
+  /** The author changes the confidence of their own decision, nothing else. One undo step. */
+  setConfidence(c: Cluster, confidence: number | null): Cluster | null {
+    const st = this.st, v = validConfidence(confidence);
+    const k = this.decided.indexOf(c);
+    if (k < 0 || c.confidence === v) return null;
+    const before = [...this.decided];
+    st.record("confidence", new Int32Array(0), () => { this.decided = before; this.invalidate(); });
+    const d: Cluster = { ...c, confidence: v };
+    this.decided = this.decided.map((x) => (x === c ? d : x));
+    this.markDirty(d);
+    this.invalidate();
+    st.log("confidence", { id: c.id, was: c.confidence, confidence: v });
+    return d;
   }
 
   /** Take a decision back: the cluster's voxels are undecided again (it re-forms at the threshold). */
@@ -209,7 +297,7 @@ export class Review {
     }
     this.markDirty(c);
     this.invalidate();
-    st.log("reset", { id: c.id, was: c.status, anatomy: c.anatomy });
+    st.log("reset", { id: c.id, was: c.status, anatomy: c.anatomy, by: c.by, confidence: c.confidence });
   }
 
   /** Take a decided cluster out of the decisions to edit it (no undo step: Back puts it back). Its
@@ -257,6 +345,9 @@ export class Review {
   /** Every decision of the case, with each cluster's voxels as runs: [start, length, ...]. */
   serialize(): ReviewDoc {
     const st = this.st, name = (m: number) => (m >= 0 ? st.models[m].anatomy : null);
+    const anat = (bit: number) => st.models[st.slotOf(bit)].anatomy;
+    const iso = (t: number) => new Date(t).toISOString();
+    const check = (k: Check) => ({ by: k.by, at: iso(k.at), confidence: k.confidence, time_s: k.timeS, open_s: k.openS });
     return {
       schema: 2,
       floor_ml: this.floorMl,
@@ -267,7 +358,11 @@ export class Review {
         anatomy: st.models[st.slotOf(c.anatomy)].anatomy, voxels: c.voxels.length, ml: +(c.voxels.length * st.voxelMl).toFixed(4),
         peak_code: c.peak, peak_p: pLo(c.peak), peak_ijk: st.ijkOf(c.peakIdx), bbox_ijk: { lo: c.lo, hi: c.hi },
         code: c.code, p_lo: pLo(c.code), local: c.local, edited: c.edited, added: c.added, bulk: c.bulk,
-        decided_at: new Date(c.decidedAt).toISOString(), by: c.by, runs: toRuns(c.voxels),
+        decided_at: iso(c.decidedAt), by: c.by, confidence: c.confidence, time_s: c.timeS, open_s: c.openS,
+        history: c.history.map((h) => ({ status: h.status, anatomy: anat(h.anatomy), by: h.by, confidence: h.confidence,
+          decided_at: iso(h.decidedAt), time_s: h.timeS, open_s: h.openS, voxels: h.voxels, code: h.code, checks: h.checks.map(check) })),
+        checks: c.checks.map(check),
+        runs: toRuns(c.voxels),
       })),
     };
   }
@@ -276,6 +371,9 @@ export class Review {
   restore(doc: ReviewDoc) {
     const st = this.st;
     const slotOfName = (a: string | null) => (a == null ? -1 : st.models.findIndex((m) => m.anatomy === a));
+    const bitOfName = (a: string) => { const s = slotOfName(a); return s >= 0 ? st.models[s].bit : -1; };
+    const check = (k: SavedCheck): Check => ({ by: String(k.by ?? ""), at: Date.parse(k.at) || 0, confidence: validConfidence(k.confidence),
+      timeS: +k.time_s || 0, openS: +k.open_s || 0 });
     this.floorMl = doc.floor_ml > 0 ? doc.floor_ml : DEFAULT_FLOOR_ML;
     st.models.forEach((md, m) => { const t = doc.thresholds?.[md.anatomy]; if (t && t.code > 0) this.thr[m] = t.code; });
     const out: Cluster[] = [];
@@ -290,7 +388,13 @@ export class Review {
       const b = st.bbox(voxels)!;
       out.push({ id: r.id, key: `c${r.id}`, model: m, anatomy: bit, status: r.status, voxels, peak: r.peak_code,
         peakIdx: st.index(...r.peak_ijk), lo: b.lo, hi: b.hi, code: r.code, local: r.local, edited: r.edited,
-        added: r.added, bulk: r.bulk, decidedAt: Date.parse(r.decided_at) || 0, by: r.by });
+        added: r.added, bulk: r.bulk, decidedAt: Date.parse(r.decided_at) || 0, by: r.by,
+        // saves before 2026-12-26 have no timing, confidence, history or checks
+        confidence: validConfidence(r.confidence), timeS: +(r.time_s ?? 0) || 0, openS: +(r.open_s ?? 0) || 0,
+        history: (r.history ?? []).map((h) => ({ status: h.status, anatomy: bitOfName(h.anatomy), by: String(h.by ?? ""),
+          confidence: validConfidence(h.confidence), decidedAt: Date.parse(h.decided_at) || 0, timeS: +h.time_s || 0,
+          openS: +h.open_s || 0, voxels: +h.voxels || 0, code: +h.code || 0, checks: (h.checks ?? []).map(check) })),
+        checks: (r.checks ?? []).map(check) });
     }
     this.decided = out;
     this.nextId = Math.max(doc.next_id || 1, ...out.map((c) => c.id + 1));
@@ -430,8 +534,20 @@ export class ClusterEdit {
 export function addedCluster(st: CaseState, m: number, bit: number, seed: Vec3i, peak: number, code: number): Cluster {
   const i = st.index(...seed);
   return { id: 0, key: `added:${i}`, model: m, anatomy: bit, status: "unset", voxels: new Int32Array(0), peak, peakIdx: i,
-    lo: seed, hi: seed, code, local: false, edited: false, added: true, bulk: false, decidedAt: 0, by: "" };
+    lo: seed, hi: seed, code, local: false, edited: false, added: true, bulk: false, ...UNDECIDED, history: [], checks: [] };
 }
+
+/** 1..5, or null for anything else (not given). */
+export function validConfidence(v: unknown): number | null {
+  const n = typeof v === "number" ? v : NaN;
+  return Number.isInteger(n) && n >= 1 && n <= 5 ? n : null;
+}
+function priorOf(c: Cluster): Prior {
+  return { status: c.status as "accepted" | "rejected", anatomy: c.anatomy, by: c.by, confidence: c.confidence, decidedAt: c.decidedAt,
+    timeS: c.timeS, openS: c.openS, voxels: c.voxels.length, code: c.code, checks: c.checks };
+}
+
+interface SavedCheck { by: string; at: string; confidence: number | null; time_s: number; open_s: number }
 
 export interface ReviewDoc {
   schema: 2;
@@ -442,6 +558,11 @@ export interface ReviewDoc {
     id: number; status: "accepted" | "rejected"; model: string | null; anatomy: string; voxels: number; ml: number;
     peak_code: number; peak_p: number; peak_ijk: Vec3i; bbox_ijk: { lo: Vec3i; hi: Vec3i }; code: number; p_lo: number;
     local: boolean; edited: boolean; added: boolean; bulk: boolean; decided_at: string; by: string; runs: number[];
+    /** Since 2026-12-26 (absent in older saves). */
+    confidence?: number | null; time_s?: number; open_s?: number;
+    history?: { status: "accepted" | "rejected"; anatomy: string; by: string; confidence: number | null; decided_at: string;
+      time_s: number; open_s: number; voxels: number; code: number; checks: SavedCheck[] }[];
+    checks?: SavedCheck[];
   }[];
 }
 

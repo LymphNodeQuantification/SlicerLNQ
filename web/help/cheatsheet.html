@@ -60,12 +60,13 @@
       <li data-t="nodeax" data-at="180,170">The open finding: the <b>dashes</b> are its extent, in every view.</li>
       <li data-t="nodecor nodesag" data-at="740,330">Coronal and sagittal follow it. Double-click any view to enlarge it.</li>
       <li data-t="view3d" data-at="900,640">3D: bones + this model's findings (unset translucent, accepted solid). Click one to open it.</li>
-      <li data-t="title" data-at="985,250">The open finding: its group and decision so far.</li>
-      <li data-t="extent" data-at="985,320">Local threshold: this finding's extent only.</li>
+      <li data-t="title" data-at="985,275">The open finding: its group and decision so far.</li>
+      <li data-t="extent" data-at="985,330">Local threshold: this finding's extent only.</li>
       <li data-t="paint erase shape" data-at="985,390">Paint <kbd>b</kbd> · erase <kbd>e</kbd> · disc or sphere brush.</li>
-      <li data-t="accept reject" data-at="985,445"><b>Accept</b> <kbd>⏎</kbd> · <b>Reject</b> (false positive) <kbd>r</kbd>.</li>
-      <li data-t="classes" data-at="985,495">Accept as another group: <kbd>1</kbd>–<kbd>4</kbd>.</li>
-      <li data-t="row" data-at="985,665">The list: every finding with its decision and volume.</li>
+      <li data-t="conf" data-at="985,447">Optional confidence, 1 low – 5 high: <kbd>⇧1</kbd>–<kbd>5</kbd>.</li>
+      <li data-t="accept reject" data-at="985,490"><b>Accept</b> <kbd>⏎</kbd> · <b>Reject</b> (false positive) <kbd>r</kbd>.</li>
+      <li data-t="classes" data-at="985,533">Accept as another group: <kbd>1</kbd>–<kbd>4</kbd>.</li>
+      <li data-t="row" data-at="985,720">The list: every finding with its decision and volume.</li>
       <li data-t="banner" data-at="200,790">Banner: what you are doing and its keys.</li>
     </ol>
   </figure>
@@ -76,6 +77,7 @@
       <ul class="tight">
         <li><b>CT</b>: read the scan, no overlays.</li>
         <li><b>A tab per model</b>: its threshold, its findings outlined, the list. Decided/total on the tab.</li>
+        <li><b>Decisions</b>: all decisions in order, with confidence and time.</li>
         <li><b>Finish</b>: per group accepted · rejected · unset; mark complete.</li>
         <li>Below: <b>Rulers</b> (<kbd>c</kbd>), <b>Display</b>, <b>Case</b> (notes, Save, Save &amp; next).</li>
       </ul>
@@ -106,7 +108,7 @@
     <li><b>Read the CT</b> on the CT tab: <kbd>↑</kbd><kbd>↓</kbd> or the wheel. Then <kbd>]</kbd> (or <b>Start</b>) for the first model.</li>
     <li><b>Set the threshold</b> so the smallest findings listed still look like plausible nodes (lower finds fainter ones).</li>
     <li><b>Decide each finding</b>: <kbd>n</kbd> opens the next unset one. Node of this group → <kbd>⏎</kbd>. Not a node → <kbd>r</kbd>.
-      Another group → <kbd>1</kbd>–<kbd>4</kbd>. The next one opens by itself. Or ✓ / ✗ in the list.</li>
+      Another group → <kbd>1</kbd>–<kbd>4</kbd>. Unsure? <kbd>⇧1</kbd>–<kbd>5</kbd> first. Next opens by itself.</li>
     <li><b>Badly off?</b> Fix the extent first: the local threshold, or paint <kbd>b</kbd> / erase <kbd>e</kbd>. Then decide.</li>
     <li><b>Missed node?</b> Click it: a finding grows from the model's probability there (none: <kbd>b</kbd> paints one).</li>
     <li><b>Mark complete</b> when the tab has nothing unset (<b>Accept the rest</b> if the remainder are fine). <kbd>]</kbd> next model.</li>
@@ -139,6 +141,7 @@
       <tr><td><kbd>⏎</kbd> (or <kbd>a</kbd>)</td><td>accept, in this model's group</td></tr>
       <tr><td><kbd>r</kbd></td><td>reject: a false positive</td></tr>
       <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>accept as that group</td></tr>
+      <tr><td><kbd>⇧1</kbd>–<kbd>5</kbd></td><td>confidence 1 low – 5 high (optional)</td></tr>
       <tr><td><kbd>esc</kbd></td><td>back out: stroke, brush, then close (Back)</td></tr>
       <tr class="grp"><td colspan="2">Adjust</td></tr>
       <tr><td>local threshold</td><td>left = bigger, right = smaller</td></tr>

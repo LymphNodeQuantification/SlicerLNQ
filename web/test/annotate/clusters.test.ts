@@ -215,3 +215,93 @@ Deno.test("cluster edit: local threshold, paint, erase, its own undo", () => {
   ed.close();
   for (let i = 0; i < N; i++) assert(!(st.seg[i] & PREVIEW), "close clears the extent");
 });
+
+Deno.test("active time: idle gaps of a minute or more do not count", () => {
+  const st = state([synthetic()]);
+  let now = 1_000_000;
+  st.clock = () => now;
+  st.log("open");                       // t = 1 000 000
+  now += 10_000; st.log("a");           // +10 s
+  now += 90_000; st.log("b");           // +90 s: idle, not counted
+  now += 5_000;                         // +5 s to "now", no event
+  assertEquals(st.activeMs(1_000_000, now), 15_000);
+  assertEquals(st.activeMs(1_005_000, now), 10_000, "from mid-gap: 5 s of the first gap, then 5 s");
+  assertEquals(st.activeMs(now, now), 0);
+});
+
+Deno.test("decisions record their time, confidence, history; checks agree; all round-trip", () => {
+  const st = state([synthetic(), synthetic()]);
+  let now = 2_000_000;
+  st.clock = () => now;
+  st.log("open");
+  const reader = new Review(st, "reader");
+  const [A, B] = reader.unset(0).list;
+  now += 12_000; st.log("open-cluster");
+  now += 3_000;
+  const a = reader.decide(A, A.voxels, "accepted", 0, { confidence: 2, openS: 3 })!;
+  assertEquals([a.confidence, a.timeS, a.openS, a.by, a.history.length], [2, 15, 3, "reader", 0]);
+  now += 4_000;
+  const b = reader.decide(B, B.voxels, "rejected", 0, { confidence: 7 })!;
+  assertEquals([b.confidence, b.timeS], [null, 4], "confidence outside 1..5 is not given; time since the previous decision");
+  // the author changes only the confidence: one undo step
+  const a2 = reader.setConfidence(a, 4)!;
+  assertEquals(a2.confidence, 4);
+  assertEquals(reader.setConfidence(a2, 4), null, "no change, no step");
+  st.undoLast();
+  assertEquals(reader.decided.find((c) => c.id === a.id)!.confidence, 2);
+
+  // a checker: agrees with A, overrides B (rejected -> accepted as anatomy 1)
+  const doc = JSON.parse(JSON.stringify(reader.serialize()));
+  const st2 = state([synthetic(), synthetic()]);
+  now += 600_000;
+  st2.clock = () => now;
+  st2.log("open");
+  const expert = new Review(st2, "expert");
+  expert.restore(doc);
+  const ra = expert.decided.find((c) => c.id === a.id)!, rb = expert.decided.find((c) => c.id === b.id)!;
+  assertEquals([ra.confidence, ra.timeS, ra.openS, ra.by], [2, 15, 3, "reader"], "restored as saved");
+  now += 6_000;
+  const ca = expert.check(ra, { confidence: 5, openS: 2 })!;
+  assertEquals(ca.checks.map((k) => [k.by, k.confidence, k.timeS, k.openS]), [["expert", 5, 6, 2]]);
+  assertEquals([ca.status, ca.by, ca.confidence], ["accepted", "reader", 2], "agreeing leaves the decision as it was");
+  now += 8_000;
+  const l = expert.lift(rb);
+  const ob = expert.decide(l.cluster, rb.voxels, "accepted", 1, { lifted: l, confidence: 3 })!;
+  assertEquals([ob.id, ob.status, ob.anatomy, ob.by, ob.confidence, ob.timeS], [b.id, "accepted", 1, "expert", 3, 8]);
+  assertEquals(ob.history.map((h) => [h.status, h.anatomy, h.by, h.confidence, h.timeS]), [["rejected", 0, "reader", null, 4]],
+    "the reader's decision is kept in history");
+  // the order decisions were first made, whoever decided them since
+  assertEquals(expert.inOrder().map((c) => c.id), [a.id, b.id]);
+  // undo the override: the reader's decision is back, with no history
+  st2.undoLast();
+  const back = expert.decided.find((c) => c.id === b.id)!;
+  assertEquals([back.status, back.by, back.history.length], ["rejected", "reader", 0]);
+  st2.undoLast();
+  assertEquals(expert.decided.find((c) => c.id === a.id)!.checks.length, 0, "undo takes the agreement back");
+
+  // the whole record round-trips
+  now += 1_000;
+  const l2 = expert.lift(back);
+  expert.decide(l2.cluster, back.voxels, "accepted", 1, { lifted: l2, confidence: 1 });
+  expert.check(expert.decided.find((c) => c.id === a.id)!, { confidence: 4 });
+  const doc2 = JSON.parse(JSON.stringify(expert.serialize()));
+  const st3 = state([synthetic(), synthetic()]);
+  const again = new Review(st3, "someone");
+  again.restore(doc2);
+  const strip = (cs: typeof expert.decided) => cs.map(({ voxels: _v, ...c }) => c).sort((x, y) => x.id - y.id);
+  assertEquals(strip(again.decided), strip(expert.decided));
+  assertEquals(st3.seg, st2.seg);
+});
+
+Deno.test("Accept the rest shares its time among its decisions", () => {
+  const st = state([synthetic()]);
+  let now = 3_000_000;
+  st.clock = () => now;
+  st.log("open");
+  const rv = new Review(st, "reader");
+  rv.thr[0] = codeOf(0.5);
+  const n = rv.unset(0).list.length;
+  now += 20_000;
+  assertEquals(rv.acceptAll(0), n);
+  for (const c of rv.decided) assertEquals([c.bulk, c.confidence, c.timeS], [true, null, Math.round(200 / n) / 10]);
+});

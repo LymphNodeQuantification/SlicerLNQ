@@ -28,10 +28,10 @@ import { halfToFloat } from "./annotate/half.ts";
 import { openCase, type PrefetchState, prefetchCase, pruneCache } from "./annotate/prep-client.ts";
 import { codeOf, codeToSlider, fmtP, pLo, SCALE, sliderToCode } from "./annotate/quant.ts";
 import { markupsJson, rejectedNrrd, segNrrd, sha256Hex } from "./annotate/writers.ts";
-import { type AnnotateConfig, applyReader, getDoc, headAnnotation, putAnnotation, putBlob } from "./annotate/chronicle.ts";
+import { type AnnotateConfig, applyReader, getDoc, headAnnotation, keepQuery, putAnnotation, putBlob } from "./annotate/chronicle.ts";
 import { authFetch, authStats, whoAmI } from "./annotate/auth.ts";
 import { maskLoops } from "./annotate/contour.ts";
-import { addedCluster, type Cluster, ClusterEdit, type Lifted, Review, type ReviewDoc } from "./annotate/review.ts";
+import { addedCluster, type Cluster, ClusterEdit, type Lifted, Review, type ReviewDoc, validConfidence } from "./annotate/review.ts";
 import { View3D } from "./annotate/view3d.ts";
 
 const APP_VERSION = "2.0.0";
@@ -72,9 +72,18 @@ interface Edit {
   /** The class it is accepted as by Accept (its model's, or what it already had). */
   bit: number;
   ras: Vec3;
+  /** When it was opened (the clock of the case's events): how long it was open before the decision. */
+  openedT: number;
+  /** The confidence (1 low .. 5 high) the next decision on it will carry; null: not given. */
+  conf: number | null;
 }
 
-type Tab = "ct" | "finish" | number;     // a number: the anatomy bit of a model tab
+type Tab = "ct" | "decisions" | "finish" | number;     // a number: the anatomy bit of a model tab
+
+/** Text for innerHTML: names in a saved decisions file are not trusted markup. */
+const escHtml = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+/** Seconds as "8 s" / "2m 05s". */
+const fmtS = (s: number) => s < 60 ? `${s < 10 ? s.toFixed(1) : Math.round(s)} s` : `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`;
 
 /** Header: who is signed in (and a sign-out link in production); view-only notice. */
 function showWho(me: { user: string; name: string; email?: string; devServer: boolean }, canWrite: boolean) {
@@ -107,7 +116,8 @@ async function main() {
   cfg.user = me.user;
   // a reader with projects of their own saves there (?round=main: the main round, view only)
   const canWrite = applyReader(cfg, me.user, me.canWrite, q);
-  const round = q.get("round") ? `&round=${encodeURIComponent(q.get("round")!)}` : "";
+  // the round / check mode (?round=main, ?review=<reader>) carries over to the links
+  const round = keepQuery(q);
   const caseId = q.get("case") ?? cfg.cases[0];
   const base = `${cfg.payloadBase}/${caseId}`;
   if (cfg.dev) { $("dev").style.display = "inline"; $("dev").textContent = `DEV · ${cfg.db}`; }
@@ -165,7 +175,8 @@ async function main() {
       created_at: String(r.created_at ?? ""), created_by: String(r.created_by ?? "") }));
   st.changedBoxes.length = 0;
   st.dirty.clear();
-  st.log("open", { case: caseId, app_version: APP_VERSION, resumed: !!latest, old_saves_ignored: oldSaves });
+  st.log("open", { case: caseId, app_version: APP_VERSION, resumed: !!latest, old_saves_ignored: oldSaves,
+    user: cfg.user, review_of: cfg.reviewOf ?? null, saved_by: latest?.created_by ?? null });
   mark("saved-work");
 
   if (prep.ct.dims.join() !== st.dims.join()) { status(`CT dims ${prep.ct.dims} != payload ${st.dims}`, true); return; }
@@ -323,7 +334,8 @@ async function main() {
   };
 
   // ── state ────────────────────────────────────────────────────────────────────
-  let tab: Tab = "ct";
+  // checking someone's reads starts on their decisions; a read starts on the CT
+  let tab: Tab = cfg.reviewOf ? "decisions" : "ct";
   let edit: Edit | null = null;
   let brush: "none" | "paint" | "erase" = "none";
   let sphere = false;
@@ -620,9 +632,10 @@ async function main() {
     view3d.fill(unset, acc, ed);
   };
   const setModel3d = () => {
-    const m = slotNow();
-    if (m < 0 || typeof tab !== "number") { view3d.setModel(-1, [0, 0, 0]); return; }
-    const bit = tab;
+    // a model tab: its model; the Decisions tab: the open finding's class
+    const bit = typeof tab === "number" ? tab : tab === "decisions" && edit ? edit.bit : -1;
+    const m = bit >= 0 ? st.slotOf(bit) : -1;
+    if (m < 0) { view3d.setModel(-1, [0, 0, 0]); return; }
     let extra: { lo: Vec3i; hi: Vec3i } | null = null;
     for (const c of rv.decided) if (c.anatomy === bit) {
       extra = extra ? { lo: extra.lo.map((v, a) => Math.min(v, c.lo[a])) as Vec3i, hi: extra.hi.map((v, a) => Math.max(v, c.hi[a])) as Vec3i } : { lo: c.lo, hi: c.hi };
@@ -685,16 +698,18 @@ async function main() {
   ($("bone") as HTMLInputElement).onchange = (e) => { st.log("bone-hu", { hu: +(e.target as HTMLInputElement).value }); (e.target as HTMLElement).blur(); };
 
   // ── tabs ─────────────────────────────────────────────────────────────────────
-  const tabOrder: Tab[] = ["ct", ...modelTabs, "finish"];
+  const tabOrder: Tab[] = ["ct", ...modelTabs, "decisions", "finish"];
   const tabName = (t: Tab) => {
     if (t === "ct") return "CT";
     if (t === "finish") return "Finish";
+    if (t === "decisions") return "Decisions";
     const a = short(anatName(t));
     return a[0].toUpperCase() + a.slice(1);
   };
   const renderTabs = () => {
     const nav = $("tabs");
     nav.innerHTML = "";
+    let meta: HTMLElement | null = null;
     for (const t of tabOrder) {
       const b = document.createElement("button");
       b.classList.toggle("cur", t === tab);
@@ -706,11 +721,18 @@ async function main() {
         b.classList.toggle("done", pg.unset === 0);
         b.innerHTML = `<span class="tn"><span class="sw" style="background:${hex(anatColor(t))}"></span> ${tabName(t)}</span><span class="tc">${count}</span>`;
         b.title = `${anatName(t)}: ${pg.decided} decided, ${pg.unset} unset`;
+      } else if (t === "decisions") {
+        const rows = dRows(), left = cfg.reviewOf ? rows.filter((c) => !checkedByMe(c)).length : 0;
+        b.innerHTML = `<span class="tn">Decisions</span><span class="tc">${cfg.reviewOf ? (rows.length ? `${left} to check` : "none") : rv.decided.length || ""}</span>`;
+        b.title = cfg.reviewOf ? `${cfg.reviewOf}'s decisions: ${rows.length} pass the filter, ${left} not checked yet` : "every decision, in the order made";
       } else {
         b.innerHTML = `<span class="tn">${t === "ct" ? "1 · CT" : "Finish"}</span><span class="tc">${t === "ct" ? "read the scan" : modelTabs.every((x) => complete[x]) ? "complete ✓" : ""}</span>`;
       }
       b.onclick = () => { b.blur(); setTab(t); };
-      nav.appendChild(b);
+      if (t === "decisions" || t === "finish") {
+        if (!meta) { meta = document.createElement("div"); meta.className = "meta"; nav.appendChild(meta); }
+        meta.appendChild(b);
+      } else nav.appendChild(b);
     }
     const tot = modelTabs.map((t) => rv.progress(t)).reduce((a, p) => ({ d: a.d + p.decided, u: a.u + p.unset }), { d: 0, u: 0 });
     $("progress").textContent = `${tot.d} decided · ${tot.u} unset`;
@@ -725,9 +747,13 @@ async function main() {
   };
   /** What the views show for the current tab: the CT alone, one model, or every class. */
   const applyTabDisplay = () => {
-    for (let b = 0; b < 4; b++) labels.visible[b] = tab === "finish" || (typeof tab === "number" && (b === tab || showOthers));
+    for (let b = 0; b < 4; b++) labels.visible[b] = tab === "finish" || tab === "decisions" || (typeof tab === "number" && (b === tab || showOthers));
     labels.writePalette();
-    for (const id of ["pane-ct", "pane-model", "pane-finish"]) $(id).classList.toggle("cur", id === (tab === "ct" ? "pane-ct" : tab === "finish" ? "pane-finish" : "pane-model"));
+    const pane = tab === "ct" ? "pane-ct" : tab === "finish" ? "pane-finish" : tab === "decisions" ? "pane-decisions" : "pane-model";
+    for (const id of ["pane-ct", "pane-model", "pane-decisions", "pane-finish"]) $(id).classList.toggle("cur", id === pane);
+    // one editor, shown in the tab it is used from
+    const slot = $(tab === "decisions" ? "d-edit-slot" : "m-edit-slot");
+    if ($("edit-box").parentElement !== slot) slot.appendChild($("edit-box"));
     refreshCand();
     setModel3d();
     if (typeof tab === "number") thrSlider.value = String(codeToSlider(rv.thr[st.slotOf(tab)], TICKS, SLIDER_LO_P));
@@ -738,6 +764,7 @@ async function main() {
     renderTabs();
     if (typeof tab === "number") renderModelPane();
     else if (tab === "finish") renderFinish();
+    else if (tab === "decisions") renderDecisions();
     renderEdit();
   };
 
@@ -768,6 +795,9 @@ async function main() {
   const rowsOf = (bit: number): Cluster[] => {
     const t = rv.tab(bit);
     const all = [...t.decided, ...t.unset];
+    // a decided finding open in the editor is out of the decisions meanwhile: keep its row
+    const open = edit?.lifted?.cluster;
+    if (open && (open.anatomy === bit || open.model === st.slotOf(bit)) && !all.includes(open)) all.push(open);
     if (sortMode === "size") all.sort((a, b) => b.voxels.length - a.voxels.length || a.peakIdx - b.peakIdx);
     else {
       const s = (c: Cluster) => ijkToRas(st.ijkOf(c.peakIdx))[2];
@@ -798,7 +828,8 @@ async function main() {
       tr.dataset.key = c.key;
       tr.classList.toggle("cur", !!edit && edit.c.key === c.key);
       const ml = rv.ml(c);
-      const flags = [ml >= LARGE_ML ? "≥50 mL" : "", c.edited ? "edited" : "", c.added ? "added" : "", c.bulk ? "bulk" : "", c.local ? "local thr" : ""].filter(Boolean).join(" · ");
+      const flags = [ml >= LARGE_ML ? "≥50 mL" : "", c.edited ? "edited" : "", c.added ? "added" : "", c.bulk ? "bulk" : "", c.local ? "local thr" : "",
+        c.confidence ? `conf ${c.confidence}` : "", c.checks.length ? "agreed" : "", overridden(c) ? `overrode ${overridden(c)!.by}` : ""].filter(Boolean).join(" · ");
       tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""} — click to open`;
       tr.innerHTML = `<td class="muted">${c.id ? `#${c.id}` : "·"}</td><td>${chipOf(c, bit)}</td>
         <td style="text-align:right">${fmtMl(ml)} mL</td>
@@ -812,11 +843,102 @@ async function main() {
     if (rows.length > 400) body.insertAdjacentHTML("beforeend", `<tr><td colspan="5" class="muted">… ${rows.length - 400} more (raise the threshold)</td></tr>`);
     scrollToCur();
   };
-  const scrollToCur = () => {
-    const row = document.querySelector("#c-body tr.cur") as HTMLElement | null, list = $("clist");
+  const scrollToCur = (bodyId = "c-body", listId = "clist") => {
+    const row = document.querySelector(`#${bodyId} tr.cur`) as HTMLElement | null, list = $(listId);
     if (row && (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)) {
       list.scrollTop = row.offsetTop - list.clientHeight / 3;
     }
+  };
+
+  // ── the Decisions tab: every decision in the order made, filtered by confidence (Steve, 2026-12-26) ──
+  // Reading: your own decisions, to look again at the doubtful ones. Checking someone's reads
+  // (?review=<reader>): theirs, to agree with or override, starting with those below a cutoff.
+  const cutKey = `lnqa.dcut.${cfg.reviewOf ? "check" : "own"}`;
+  let dCut = cfg.reviewOf ? "3" : "all", dUnrated = false;
+  try { dCut = localStorage.getItem(cutKey) ?? dCut; dUnrated = localStorage.getItem(cutKey + ".unrated") === "1"; } catch { /* storage blocked */ }
+  const passes = (c: Cluster) => dCut === "all" || (c.confidence == null ? dUnrated : c.confidence <= +dCut);
+  const dRows = (): Cluster[] => rv.inOrder(edit?.lifted?.cluster).filter(passes);
+  /** The decision this one replaced, when someone other than its author made it. */
+  const overridden = (c: Cluster) => { const h = c.history[c.history.length - 1]; return h && h.by !== c.by ? h : null; };
+  /** Checking: this user has agreed with it, or decided it over someone else's decision. */
+  const checkedByMe = (c: Cluster) => c.checks.some((k) => k.by === cfg.user) || (c.by === cfg.user && !!overridden(c));
+  const decisionText = (status: string, anatomy: number, model: number) => status === "rejected" ? "✗ false positive"
+    : `✓ ${short(anatName(anatomy))}${model >= 0 && models[model].bit !== anatomy ? ` <span class="muted">from ${short(models[model].anatomy)}</span>` : ""}`;
+  const renderDecisions = () => {
+    const all = rv.inOrder(edit?.lifted?.cluster), rows = all.filter(passes), order = new Map(all.map((c, k) => [c.key, k + 1]));
+    const unrated = all.filter((c) => c.confidence == null).length;
+    const left = rows.filter((c) => !checkedByMe(c)).length;
+    const total = all.reduce((t, c) => t + c.timeS, 0);
+    ($("d-cut") as HTMLSelectElement).value = dCut;
+    ($("d-unrated") as HTMLInputElement).checked = dUnrated;
+    ($("d-unrated") as HTMLInputElement).disabled = dCut === "all";
+    $("d-title").textContent = cfg.reviewOf ? `${cfg.reviewOf}'s decisions` : "Your decisions";
+    $("d-sum").innerHTML = all.length
+      ? `${rows.length} of ${all.length} shown · ${unrated} without a confidence` + (cfg.reviewOf ? ` · <b>${left}</b> shown not checked yet` : "") +
+        ` · ${fmtS(total)} deciding`
+      : "none yet";
+    const body = $("d-body");
+    body.innerHTML = "";
+    if (!rows.length) {
+      body.innerHTML = `<tr><td class="muted" style="border:0">${all.length ? "No decision passes the filter: raise the cutoff, or tick “no confidence too”."
+        : "No decisions yet. They are listed here in the order they are made, with their confidence and the time each took."}</td></tr>`;
+      return;
+    }
+    body.insertAdjacentHTML("beforeend", `<tr class="hd"><td>#</td><td>finding</td><td>decision</td><td style="text-align:right">mL</td>
+      <td title="confidence, 1 (low) to 5 (high)">conf</td><td style="text-align:right" title="active time since the previous decision">time</td><td>by</td><td></td></tr>`);
+    for (const c of rows.slice(0, 600)) {
+      const tr = document.createElement("tr");
+      tr.dataset.key = c.key;
+      tr.classList.toggle("cur", !!edit && edit.c.key === c.key);
+      tr.classList.toggle("checked", !!cfg.reviewOf && checkedByMe(c));
+      const was = overridden(c);
+      const note = [c.checks.length ? `agreed: ${c.checks.map((k) => escHtml(k.by)).join(", ")}` : "",
+        was ? `was ${was.status === "rejected" ? "✗" : `✓ ${short(anatName(was.anatomy))}`} (${escHtml(was.by)}${was.confidence ? `, conf ${was.confidence}` : ""})` : "",
+        c.bulk ? "accept the rest" : "", c.edited ? "edited" : "", c.added ? "added" : ""].filter(Boolean).join(" · ");
+      tr.innerHTML = `<td class="muted">${order.get(c.key)}</td>
+        <td style="white-space:nowrap"><span class="sw" style="background:${hex(anatColor(c.anatomy))}"></span> #${c.id}</td>
+        <td class="${c.status === "rejected" ? "st-rej" : "st-acc"}">${decisionText(c.status, c.anatomy, c.model)}</td>
+        <td style="text-align:right">${fmtMl(rv.ml(c))}</td>
+        <td class="conf c${c.confidence ?? 0}">${c.confidence ?? "–"}</td>
+        <td style="text-align:right" class="muted">${fmtS(c.timeS)}</td>
+        <td class="muted">${escHtml(c.by)}</td>
+        <td class="flag">${note}</td>`;
+      tr.title = `#${c.id} · decided ${new Date(c.decidedAt).toLocaleString()} by ${c.by} · ${fmtS(c.timeS)} since the previous decision` +
+        (c.openS ? `, ${fmtS(c.openS)} open` : "") + " — click to open";
+      tr.onclick = () => openCluster(c);
+      body.appendChild(tr);
+    }
+    if (rows.length > 600) body.insertAdjacentHTML("beforeend", `<tr><td colspan="8" class="muted">… ${rows.length - 600} more (lower the cutoff)</td></tr>`);
+    scrollToCur("d-body", "dlist");
+  };
+  ($("d-cut") as HTMLSelectElement).onchange = (e) => {
+    dCut = (e.target as HTMLSelectElement).value;
+    try { localStorage.setItem(cutKey, dCut); } catch { /* storage blocked */ }
+    st.log("decisions-filter", { cut: dCut, unrated: dUnrated });
+    (e.target as HTMLElement).blur(); renderPanel();
+  };
+  ($("d-unrated") as HTMLInputElement).onchange = (e) => {
+    dUnrated = (e.target as HTMLInputElement).checked;
+    try { localStorage.setItem(cutKey + ".unrated", dUnrated ? "1" : "0"); } catch { /* storage blocked */ }
+    st.log("decisions-filter", { cut: dCut, unrated: dUnrated });
+    (e.target as HTMLElement).blur(); renderPanel();
+  };
+  /** n / p on the Decisions tab: the next / previous row (checking: the next one not checked yet). */
+  const dStep = (dir: 1 | -1, fromKey: string | null, afterDecision = false) => {
+    const rows = dRows(), N = rows.length;
+    if (!N) { toast(rv.decided.length ? "No decision passes the filter" : "No decisions yet"); return; }
+    const at = fromKey ? rows.findIndex((c) => c.key === fromKey) : -1;
+    const seq: Cluster[] = [];
+    for (let k = 1; k <= N; k++) {
+      const j = at < 0 ? (dir > 0 ? k - 1 : N - k) : (((at + dir * k) % N) + N) % N;
+      if (j !== at) seq.push(rows[j]);
+    }
+    const next = cfg.reviewOf ? seq.find((c) => !checkedByMe(c)) ?? (afterDecision ? undefined : seq[0]) : seq[0];
+    if (!next) {
+      toast(cfg.reviewOf ? "Every decision shown is checked — Finish, then Save & next" : "That was the only one");
+      return;
+    }
+    openCluster(next);
   };
   // one recompute at a time, always at the slider's LATEST value
   let recomputeBusy = false, recomputeAgain = false;
@@ -899,6 +1021,22 @@ async function main() {
       cls.appendChild(b);
     }
     ($("b-reset") as HTMLButtonElement).style.display = c.status === "unset" ? "none" : "";
+    // who decided it, how sure, how long it took; what it replaced; who agreed
+    const who = $("e-who");
+    if (c.status === "unset") who.style.display = "none";
+    else {
+      const was = overridden(c);
+      who.style.display = "block";
+      who.innerHTML = `<b>${c.by === cfg.user ? "you" : escHtml(c.by)}</b>: ${decisionText(c.status, c.anatomy, c.model)} · confidence <b>${c.confidence ?? "not given"}</b> · ` +
+        `${fmtS(c.timeS)} to decide${c.openS ? ` (${fmtS(c.openS)} open)` : ""}` +
+        (was ? ` · replaced ${escHtml(was.by)}'s ${decisionText(was.status, was.anatomy, -1)}${was.confidence ? ` (conf ${was.confidence})` : ""}` : "") +
+        (c.checks.length ? ` · agreed: ${c.checks.map((k) => `${escHtml(k.by)}${k.confidence ? ` (conf ${k.confidence})` : ""}`).join(", ")}` : "");
+    }
+    for (const b of document.querySelectorAll<HTMLButtonElement>("#e-conf button[data-conf]")) b.classList.toggle("on", +b.dataset.conf! === e.conf);
+    // someone else's decision: the same one again is an agreement, anything else overrides it
+    const theirs = c.status !== "unset" && c.by !== cfg.user;
+    $("b-accept").innerHTML = theirs && c.status === "accepted" && e.bit === c.anatomy ? "Agree <kbd>⏎</kbd>" : theirs ? "Override: accept <kbd>⏎</kbd>" : "Accept <kbd>⏎</kbd>";
+    $("b-reject").innerHTML = theirs && c.status === "rejected" ? "Agree: false positive <kbd>r</kbd>" : theirs ? "Override: false positive <kbd>r</kbd>" : "Reject: false positive <kbd>r</kbd>";
     banner.style.display = "block";
     banner.style.borderColor = hex(brighter(col));
     banner.innerHTML = brush !== "none"
@@ -907,7 +1045,7 @@ async function main() {
          click or drag in a view to ${brush} · <kbd>${brush === "paint" ? "b" : "e"}</kbd> or <kbd>esc</kbd> stop ${brush === "paint" ? "painting" : "erasing"} · <kbd>⏎</kbd> accept`
       : `<b>${c.id ? `FINDING #${c.id}` : "FINDING"}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${fmtMl(ml)} mL` : ""} ·
          <span class="ants">dashes</span> = its extent · <kbd>⏎</kbd> accept · <kbd>r</kbd> reject · <kbd>1</kbd>–<kbd>4</kbd> class ·
-         <kbd>esc</kbd> back${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
+         <kbd>⇧1</kbd>–<kbd>5</kbd> confidence · <kbd>esc</kbd> back${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
   };
 
   const markUnsaved = () => {
@@ -927,7 +1065,7 @@ async function main() {
   const openCluster = (c: Cluster, opts: { focusView?: Orientation | null } = {}) => {
     if (edit && edit.c.key === c.key) { goToCluster(c, opts.focusView ?? null); return; }
     if (!leaveEdit()) return;
-    if (typeof tab !== "number" || !(c.status === "unset" || c.anatomy === tab || c.model === st.slotOf(tab))) {
+    if (tab !== "decisions" && (typeof tab !== "number" || !(c.status === "unset" || c.anatomy === tab || c.model === st.slotOf(tab)))) {
       // a cluster of another tab: go there first
       const t = c.status === "unset" ? models[c.model].bit : c.anatomy;
       if (t !== tab) { tab = t; st.log("tab", { tab: anatName(t), via: "cluster" }); applyTabDisplay(); }
@@ -936,13 +1074,16 @@ async function main() {
     const lifted = c.status !== "unset" ? rv.lift(c) : null;
     const ce = new ClusterEdit(st, c, lifted);
     const bit = c.status === "accepted" ? c.anatomy : c.model >= 0 ? models[c.model].bit : c.anatomy;
-    edit = { ce, c, lifted, bit, ras: ijkToRas(st.ijkOf(c.peakIdx)) };
+    // the confidence starts as the decision's own when it is yours (to change it); else not given
+    edit = { ce, c, lifted, bit, ras: ijkToRas(st.ijkOf(c.peakIdx)), openedT: st.clock(),
+      conf: c.status !== "unset" && c.by === cfg.user ? c.confidence : null };
     labels.previewColor = anatColor(bit); labels.writePalette();
     if (c.model >= 0) extSlider.value = String(codeToSlider(ce.code, TICKS, SLIDER_LO_P));
     editStamp++;
     if (lifted) refreshCand();
     goToCluster(c, opts.focusView ?? null);
-    st.log("open-cluster", { key: c.key, id: c.id, status: c.status, voxels: c.voxels.length });
+    st.log("open-cluster", { key: c.key, id: c.id, status: c.status, voxels: c.voxels.length, by: c.by || null, confidence: c.confidence });
+    if (tab === "decisions") { setModel3d(); renderDecisions(); renderTabs(); }
     renderModelPane(); renderEdit(); fill3d(); drawAll();
   };
   const goToCluster = (c: Cluster, fromView: Orientation | null) => {
@@ -972,14 +1113,41 @@ async function main() {
     const vox = e.ce.voxels();
     if (!vox.length) { toast("This finding's extent is empty: paint it (b), or go Back (esc)"); return; }
     const pos = rowsOf(typeof tab === "number" ? tab : e.bit).findIndex((c) => c.key === e.c.key);
+    const openS = Math.round(st.activeMs(e.openedT, st.clock()) / 100) / 10;
+    const was = e.lifted?.cluster ?? null;
     e.ce.close();
-    const d = rv.decide(e.c, vox, status, bit, { code: e.ce.code, edited: e.ce.edited, added: e.c.added, lifted: e.lifted });
+    const goOn = () => { if (tab === "decisions") dStep(1, e.c.key, true); else advance(pos); };
+    // the same decision on the same voxels: someone else's is AGREED with; yours keeps its place
+    // (only its confidence can change)
+    if (was && was.status === status && (status === "rejected" || was.anatomy === bit) && sameVoxels(vox, was.voxels)) {
+      rv.unlift(e.lifted!);
+      edit = null; brush = "none";
+      if (was.by !== cfg.user) {
+        rv.check(was, { confidence: e.conf, openS });
+        toast(`#${was.id}: you agree with ${was.by}${e.conf ? ` (confidence ${e.conf})` : ""} — u undoes`);
+      } else if (rv.setConfidence(was, e.conf)) toast(`#${was.id}: confidence ${e.conf ?? "not given"} — u undoes`);
+      else toast(`#${was.id}: unchanged`);
+      afterDecision();
+      goOn();
+      return;
+    }
+    const d = rv.decide(e.c, vox, status, bit, { code: e.ce.code, edited: e.ce.edited, added: e.c.added, lifted: e.lifted,
+      confidence: e.conf, openS });
     edit = null; brush = "none";
     if (!d) return;
-    toast(status === "rejected" ? `#${d.id} rejected as a false positive (${fmtMl(rv.ml(d))} mL) — u undoes`
-      : `#${d.id} accepted as ${anatName(bit)} (${fmtMl(rv.ml(d))} mL) — u undoes`);
+    const over = was && was.by !== cfg.user ? ` over ${was.by}'s ${was.status === "rejected" ? "reject" : "accept"}` : "";
+    toast((status === "rejected" ? `#${d.id} rejected as a false positive (${fmtMl(rv.ml(d))} mL)`
+      : `#${d.id} accepted as ${anatName(bit)} (${fmtMl(rv.ml(d))} mL)`) + over + " — u undoes");
     afterDecision();
-    advance(pos);
+    goOn();
+  };
+  const sameVoxels = (a: Int32Array, b: Int32Array) => a.length === b.length && a.every((v, k) => v === b[k]);
+  /** Shift+1..5 / the buttons: the open finding's confidence (the same number again clears it). */
+  const setEditConf = (n: number) => {
+    if (!edit) { toast("Open a finding first: shift+1…5 sets your confidence in its decision"); return; }
+    edit.conf = edit.conf === n ? null : validConfidence(n);
+    st.log("set-confidence", { key: edit.c.key, confidence: edit.conf });
+    renderEdit();
   };
   const accept = (bit?: number) => decideEdit("accepted", bit ?? edit?.bit ?? 0);
   const reject = () => decideEdit("rejected", edit?.bit ?? 0);
@@ -988,7 +1156,11 @@ async function main() {
     if (edit && edit.c.key === c.key) { status === "accepted" ? accept() : reject(); return; }
     if (!leaveEdit()) return;
     const bit = status === "accepted" ? (c.status === "accepted" ? c.anatomy : c.model >= 0 ? models[c.model].bit : c.anatomy) : c.anatomy;
-    if (c.status === status && (status === "rejected" || c.anatomy === bit)) return;
+    if (c.status === status && (status === "rejected" || c.anatomy === bit)) {
+      // the same decision again: agree with someone else's (checking from the list)
+      if (c.by !== cfg.user && rv.check(c)) { toast(`#${c.id}: you agree with ${c.by} — u undoes`); afterDecision(); }
+      return;
+    }
     const lifted = c.status !== "unset" ? rv.lift(c) : null;
     const d = rv.decide(c, c.voxels, status, bit, { lifted });
     if (d) toast(`#${d.id} ${status === "accepted" ? `accepted as ${anatName(bit)}` : "rejected as a false positive"} — u undoes`);
@@ -1007,6 +1179,7 @@ async function main() {
     toast(`Every ${anatName(tab)} finding is decided — ] for ${tabName(nextT)}`);
   };
   const stepCluster = (dir: 1 | -1) => {
+    if (tab === "decisions") { dStep(dir, edit?.c.key ?? null); return; }
     if (typeof tab !== "number") { toast("Open a model's tab first ( ] )"); return; }
     if (edit && !leaveEdit()) return;
     const rows = rowsOf(tab);
@@ -1039,7 +1212,7 @@ async function main() {
     const c = addedCluster(st, m, bit, s.seed, s.code, code);
     const ce = new ClusterEdit(st, c, null);
     ce.initGrow(code);
-    edit = { ce, c, lifted: null, bit, ras };
+    edit = { ce, c, lifted: null, bit, ras, openedT: st.clock(), conf: null };
     labels.previewColor = anatColor(bit); labels.writePalette();
     extSlider.value = String(codeToSlider(ce.code, TICKS, SLIDER_LO_P));
     editStamp++;
@@ -1058,7 +1231,7 @@ async function main() {
       at = { ijk: rasToIjk(ras), ras };
     }
     const c = addedCluster(st, -1, tab, at.ijk, 0, 0);
-    edit = { ce: new ClusterEdit(st, c, null), c, lifted: null, bit: tab, ras: at.ras };
+    edit = { ce: new ClusterEdit(st, c, null), c, lifted: null, bit: tab, ras: at.ras, openedT: st.clock(), conf: null };
     labels.previewColor = anatColor(tab); labels.writePalette();
     editStamp++;
     st.log("paint-new", { ijk: at.ijk });
@@ -1611,8 +1784,10 @@ async function main() {
       step(activeView, d);
       return;
     }
+    const conf = /^Digit([1-5])$/.exec(e.code);
+    if (conf && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); setEditConf(+conf[1]); return; }
     const digit = /^Digit([1-4])$/.exec(e.code);
-    if (digit && !e.metaKey && !e.ctrlKey) {
+    if (digit && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
       e.preventDefault();
       const bit = +digit[1] - 1;
       if (!edit) { toast(`Open a finding first (n) — ${bit + 1} accepts it as ${anatName(bit)}`); return; }
@@ -1657,6 +1832,7 @@ async function main() {
   ($("b-disc") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setSphere(false); };
   ($("b-sphere") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setSphere(true); };
   ($("b-accept") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); accept(); };
+  for (const b of document.querySelectorAll<HTMLButtonElement>("#e-conf button[data-conf]")) b.onclick = () => { b.blur(); setEditConf(+b.dataset.conf!); };
   ($("b-reject") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); reject(); };
   ($("b-reset") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); resetCluster(); };
   ($("b-back") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); escape(); };
@@ -1674,6 +1850,14 @@ async function main() {
     let s = 0;
     for (let i = 1; i < st.events.length; i++) { const d = st.events[i].t - st.events[i - 1].t; if (d < 60_000) s += d; }
     return Math.round(s / 1000);
+  };
+  /** The whole case's decisions in numbers (for the worklist): by confidence, time, who, checks. */
+  const caseSummary = () => {
+    const byConf: Record<string, number> = { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, none: 0 };
+    for (const c of rv.decided) byConf[c.confidence == null ? "none" : String(c.confidence)]++;
+    return { decisions: rv.decided.length, by_confidence: byConf, time_s: Math.round(rv.decided.reduce((t, c) => t + c.timeS, 0)),
+      authors: [...new Set(rv.decided.map((c) => c.by))].sort(), agreed: rv.decided.filter((c) => c.checks.length).length,
+      overridden: rv.decided.filter((c) => !!overridden(c)).length, review_of: cfg.reviewOf ?? null };
   };
   let saving = false;
   const save = async (next: boolean) => {
@@ -1734,6 +1918,7 @@ async function main() {
             reassigned_out: mine.filter((c) => c.status === "accepted" && c.anatomy !== bit).length,
             reassigned_in: mine.filter((c) => c.status === "accepted" && c.anatomy === bit && c.model >= 0 && c.model !== slot).length,
             unset: pg.unset, hidden_small: rv.unset(slot).hidden,
+            case: caseSummary(),
           },
           rulers: rulersOut,
           quant: meta.quant.id, timing: { opened_at: openedAt, saved_at: new Date().toISOString(), active_s: activeSeconds() },
@@ -1843,7 +2028,12 @@ async function main() {
     threshold: () => typeof tab === "number" ? pLo(rv.thr[st.slotOf(tab)]) : null,
     setExtent: (p: number) => { extSlider.value = String(codeToSlider(codeOf(p), TICKS, SLIDER_LO_P)); applyExtent(); },
     edit: () => edit && { key: edit.c.key, id: edit.c.id, status: edit.c.status, bit: edit.bit, code: edit.ce.code, locked: edit.ce.locked,
-      edited: edit.ce.edited, steps: edit.ce.steps, voxels: extentVoxels(), lifted: !!edit.lifted },
+      edited: edit.ce.edited, steps: edit.ce.steps, voxels: extentVoxels(), lifted: !!edit.lifted, conf: edit.conf, by: edit.c.by },
+    /** The Decisions tab's rows (the filter applied), and its filter. */
+    dRows: () => dRows().map((c) => ({ key: c.key, id: c.id, status: c.status, anatomy: c.anatomy, by: c.by, confidence: c.confidence,
+      timeS: c.timeS, openS: c.openS, checks: c.checks.map((k) => k.by), history: c.history.map((h) => [h.status, h.by]), checked: checkedByMe(c) })),
+    dFilter: () => ({ cut: dCut, unrated: dUnrated }),
+    openDecision: (key: string) => { const c = rv.decided.find((x) => x.key === key); if (c) openCluster(c); return !!c; },
     accept, reject, back, resetCluster, quickDecide: (key: string, s: "accepted" | "rejected") => {
       const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : null; if (c) quickDecide(c, s); return !!c;
     },

@@ -7,7 +7,7 @@
  * Opens cases in a named window ("lnq-annotate"), so the worklist can live on another monitor
  * and keep driving the same viewer window.
  */
-import { allWebAnnotations, type AnnotateConfig, applyReader } from "./annotate/chronicle.ts";
+import { allWebAnnotations, type AnnotateConfig, applyReader, keepQuery } from "./annotate/chronicle.ts";
 import { authFetch, whoAmI } from "./annotate/auth.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -16,6 +16,16 @@ const ANAT_COLORS: Record<string, string> = {
 };
 const ORDER = ["mediastinal", "axillary", "abdominopelvic", "inguinal"];
 
+/** Decisions by confidence (1 low .. 5 high), and how many a checker agreed with or overrode. */
+function confidenceCell(c: { decisions?: number; by_confidence?: Record<string, number>; agreed?: number; overridden?: number } | null): string {
+  if (!c?.decisions) return "—";
+  const b = c.by_confidence ?? {};
+  const low = (b["1"] ?? 0) + (b["2"] ?? 0), mid = b["3"] ?? 0, rated = [1, 2, 3, 4, 5].reduce((t, k) => t + (b[String(k)] ?? 0), 0);
+  const parts = [low ? `<span class="flag">${low} ≤ 2</span>` : "", mid ? `${mid} at 3` : "", rated ? `${rated} rated` : "no ratings",
+    c.agreed ? `${c.agreed} agreed` : "", c.overridden ? `${c.overridden} overridden` : ""].filter(Boolean);
+  return `<span title="${[1, 2, 3, 4, 5].map((k) => `${k}: ${b[String(k)] ?? 0}`).join(" · ")} · none: ${b.none ?? 0}">${parts.join(" · ")}</span>`;
+}
+
 async function main() {
   const cfg = await (await authFetch("config.json", { cache: "no-store" })).json() as AnnotateConfig;
   if (cfg.dev) { $("dev").style.display = "inline"; $("dev").textContent = `DEV · ${cfg.db}`; }
@@ -23,16 +33,30 @@ async function main() {
   // a reader with projects of their own sees (and opens) those; ?round=main shows the main round, view only
   const q = new URLSearchParams(location.search);
   const canWrite = applyReader(cfg, me.user, me.canWrite, q);
-  const round = q.get("round") ? `&round=${encodeURIComponent(q.get("round")!)}` : "";
-  if (cfg.study) {
-    const s = $("study");
+  // the round / check mode (?round=main, ?review=<reader>) carries over to the cases it opens
+  const round = keepQuery(q);
+  const link = (href: string, text: string) => {
+    const a = document.createElement("a");
+    a.style.color = "#cfe0ff"; a.href = href; a.textContent = text;
+    return a;
+  };
+  const s = $("study");
+  if (cfg.reviewOf) {
     s.style.display = "inline";
     s.textContent = cfg.study + " ";
-    const a = document.createElement("a");
-    a.style.color = "#cfe0ff";
-    a.href = round ? "lnq-annotate-worklist.html" : "lnq-annotate-worklist.html?round=main";
-    a.textContent = round ? "· back to my reads" : "· show the main round";
-    s.append(a);
+    s.append(link("lnq-annotate-worklist.html", "· back to my worklist"));
+  } else if (cfg.study) {
+    s.style.display = "inline";
+    s.textContent = cfg.study + " ";
+    s.append(link(q.get("round") ? "lnq-annotate-worklist.html" : "lnq-annotate-worklist.html?round=main",
+      q.get("round") ? "· back to my reads" : "· show the main round"));
+  }
+  // someone who is not a reader can check a reader's reads (agree with or override their decisions)
+  if (!cfg.reviewOf && !cfg.readers?.[me.user]) {
+    for (const r of Object.keys(cfg.readers ?? {})) {
+      s.style.display = "inline";
+      s.append(" ", link(`lnq-annotate-worklist.html?review=${encodeURIComponent(r)}`, `check ${r}'s reads`));
+    }
   }
   const who = $("who");
   who.textContent = me.devServer ? `dev user ${me.user}` : me.name;
@@ -64,6 +88,8 @@ async function main() {
     const tr = document.createElement("tr");
     tr.className = "case";
     let acc = 0, rej = 0, moved = 0, unset = 0, active = 0, last = "", old = 0;
+    // the whole case's decisions, from its newest save (every save carries them)
+    let summary: { decisions?: number; by_confidence?: Record<string, number>; agreed?: number; overridden?: number } | null = null, newest = "";
     const pills = ORDER.map((a) => {
       const h = head.get(`${cid}|${a}`);
       // the per-model review (v2) only: an earlier tool's saves are not loaded, so they count as not started
@@ -78,6 +104,8 @@ async function main() {
         active = Math.max(active, ((h!.timing as { active_s?: number })?.active_s) ?? 0);
         const t = h!.created_at as string;
         if (t > last) last = t;
+        const cs = (rv as { case?: typeof summary }).case;
+        if (cs && t > newest) { newest = t; summary = cs; }
       }
       const lab = s === "approved" ? "complete" : s === "in_progress" ? `${rv!.unset ?? 0} unset` : "todo";
       return `<span class="pill ${s}" title="${v2 ? `${rv!.accepted ?? 0} accepted · ${rv!.rejected ?? 0} rejected · ${rv!.unset ?? 0} unset` : "not started"}">` +
@@ -87,6 +115,7 @@ async function main() {
     tr.innerHTML = `<td>${k + 1}</td><td><b>${cid}</b>${old ? ` <span class="muted" title="saved with the earlier version of the tool; not loaded">· earlier save ignored</span>` : ""}</td>
       <td>${ml}</td><td>${pills}</td>
       <td>${acc || rej ? `${acc} accepted · ${rej} rejected${moved ? ` · ${moved} moved` : ""}${unset ? ` · <span class="flag">${unset} unset</span>` : ""}` : "—"}</td>
+      <td>${confidenceCell(summary)}</td>
       <td>${active ? `${Math.floor(active / 60)}m ${active % 60}s` : "—"}</td>
       <td class="muted">${last ? new Date(last).toLocaleString() : "—"}</td>`;
     tr.onclick = () => {

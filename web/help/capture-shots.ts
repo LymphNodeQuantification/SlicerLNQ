@@ -7,7 +7,7 @@
  * Runs against the LOCAL production-shaped stack only (SlicerLNQ-Chronicler/ops/lnq-auth/e2e/
  * local_stack.py: lnq-auth + Caddy + a throwaway CouchDB), in a Chrome started with
  * --remote-debugging-port=9333. Nothing is saved: the one save it starts (to show the "sign-in
- * expired" prompt) never gets past the prompt.
+ * expired" prompt) never gets past the prompt. HARNESS_CDP_PORT picks another port (default 9333).
  *
  *   deno run -A web/help/capture-shots.ts http://localhost:8443 \
  *       [--password 'local stack test password'] [--auth-conf <stack>/lnq-auth.json] [--only name,name]
@@ -24,7 +24,7 @@ const only = arg("--only")?.split(",");
 const CASE = "MED_LYMPH_061";
 const OUT = new URL("./shots/", import.meta.url).pathname;
 await Deno.mkdir(OUT, { recursive: true });
-const CDP = "http://127.0.0.1:9333";
+const CDP = `http://127.0.0.1:${Deno.env.get("HARNESS_CDP_PORT") ?? "9333"}`;
 
 // ── CDP ──────────────────────────────────────────────────────────────────────────
 const target = await (await fetch(`${CDP}/json/new?about:blank`, { method: "PUT" })).json();
@@ -63,6 +63,13 @@ const key = async (k: string, mods = 0) => {
   const code = k.length === 1 ? (/[a-z]/i.test(k) ? `Key${k.toUpperCase()}` : /\d/.test(k) ? `Digit${k}` : k === " " ? "Space" : "") : k;
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, modifiers: mods, text: k.length === 1 ? k : undefined });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, modifiers: mods });
+  await sleep(250);
+};
+/** shift+digit: the confidence keys (US layout: shift+2 is "@"). */
+const shiftDigit = async (d: number) => {
+  const ch = "!@#$%"[d - 1];
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: ch, code: `Digit${d}`, windowsVirtualKeyCode: 48 + d, modifiers: 8, text: ch });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: ch, code: `Digit${d}`, windowsVirtualKeyCode: 48 + d, modifiers: 8 });
   await sleep(250);
 };
 const mouse = (type: string, x: number, y: number, extra: Record<string, unknown> = {}) =>
@@ -227,7 +234,7 @@ if (want("open")) {
     note: "document.getElementById('e-note')", paint: "document.getElementById('b-paint')", erase: "document.getElementById('b-erase')",
     shape: "document.getElementById('b-sphere')", brush: "document.getElementById('brush')",
     accept: "document.getElementById('b-accept')", reject: "document.getElementById('b-reject')",
-    classes: "document.getElementById('e-class')", back: "document.getElementById('b-back')",
+    classes: "document.getElementById('e-class')", back: "document.getElementById('b-back')", conf: "document.getElementById('e-conf')",
     row: "document.querySelector('#c-body tr.cur')", nodeax: at("axial", NODE), nodecor: at("coronal", NODE), nodesag: at("sagittal", NODE),
     view3d: "document.getElementById('cell-3d')", zoom: "document.getElementById('zoom-toggle')",
   });
@@ -254,6 +261,31 @@ if (want("decided")) {
     unset: "[...document.querySelectorAll('#c-body tr')].find((r) => r.querySelector('.st-unset'))",
     num: "document.querySelector('#c-body tr td:first-child')", thrn: "document.getElementById('thr-n')",
     rest: "document.getElementById('b-accept-rest')", complete: "document.getElementById('b-complete')",
+  }, { x: a[0] - 6, y: a[1] - 6, w: a[2] + 12, h: a[3] + 14 });
+}
+
+// ── the Decisions tab: four decisions (three with a confidence), one reopened ─────
+if (want("decisions")) {
+  await size(1440, 900);
+  await openCase();
+  await ev(`__lnqa.setTab(${AB}), 1`); await sleep(500);
+  await key("n"); await sleep(500); await shiftDigit(4); await key("Enter"); await sleep(600);
+  await shiftDigit(2); await key("r"); await sleep(600);
+  await key("Enter"); await sleep(600);
+  await shiftDigit(3); await key("4"); await sleep(600);
+  await key("Escape"); await sleep(300);
+  await ev(`__lnqa.setTab("decisions"), 1`); await sleep(500);
+  await ev(`__lnqa.openDecision(__lnqa.dRows()[1].key), 1`); await sleep(700);
+  await mouse("mouseMoved", 1300, 880); await sleep(300);
+  const a = await ev("(() => { const t = document.getElementById('tabs').getBoundingClientRect(), l = document.getElementById('dlist').getBoundingClientRect(); return [t.left, t.top, t.width, l.bottom - t.top]; })()");
+  await shot("decisions", {
+    dtab: "[...document.querySelectorAll('#tabs button')].find((b) => b.textContent.startsWith('Decisions'))",
+    cut: "document.getElementById('d-cut')", unrated: "document.getElementById('d-unrated').closest('label')",
+    sum: "document.getElementById('d-sum')", title: "document.getElementById('e-title')", who: "document.getElementById('e-who')",
+    conf: "document.getElementById('e-conf')", accept: "document.getElementById('b-accept')",
+    hd: "document.querySelector('#d-body tr.hd')", cur: "document.querySelector('#d-body tr.cur')",
+    confcell: "document.querySelector('#d-body td.conf.c1, #d-body td.conf.c2')", time: "document.querySelector('#d-body tr:not(.hd) td:nth-child(6)')",
+    by: "document.querySelector('#d-body tr:not(.hd) td:nth-child(7)')",
   }, { x: a[0] - 6, y: a[1] - 6, w: a[2] + 12, h: a[3] + 14 });
 }
 

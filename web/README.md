@@ -126,8 +126,14 @@ served from the original NRRD):
 - `markups_ref`: a `.mrk.json` with one point per decided cluster of that anatomy's tab;
 - `rejected_ref`: the hard-negative mask (rejected clusters), the whole case's;
 - `review_ref`: every decision of the case as JSON (each cluster's voxels as runs, the thresholds,
-  the floor). Every save writes it into each anatomy it saves, so the newest is authoritative;
-- `review`: `{schema: 2, threshold, floor_ml, accepted, rejected, reassigned_in/out, unset, hidden_small}`;
+  the floor). Every save writes it into each anatomy it saves, so the newest is authoritative.
+  Since 2026-12-26 each decision also has `confidence` (1 low .. 5 high, or null), `time_s`
+  (active seconds since the previous decision; pauses of a minute or more don't count), `open_s`
+  (while it was open in the editor), `history` (the decisions it replaced, with their author,
+  confidence and time) and `checks` (who agreed with it). Older saves load with none of these;
+- `review`: `{schema: 2, threshold, floor_ml, accepted, rejected, reassigned_in/out, unset, hidden_small,
+  case}`; `case` sums the whole case's decisions for the worklist (by confidence, time, authors,
+  agreed, overridden);
 - the timestamped `events.jsonl` and the rulers.
 
 **Status:** complete gives approved; otherwise in_progress. Saves of the earlier tool (no
@@ -159,6 +165,9 @@ unset clusters (display only).
     deno run -A --config web/deno.json web/serve.ts --port 8792 --db lnq-dev --chronicle-conf LOCAL.conf
     deno run -A --no-check web/test/annotate-review.ts http://localhost:8792 --case MED_LYMPH_047 --save
     deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save   # Esc, ants, outline, maximize, jump, rulers
+    # confidence, timing, the Decisions tab, checking: two dev servers on the SAME local CouchDB, A's
+    # dev user the reader, B's another user (config "user"), and a case with no reader saves yet
+    deno run -A --no-check web/test/annotate-check.ts http://localhost:8793 http://localhost:8794 --case MED_LYMPH_021
     # sign-in end to end, on the local production-shaped stack (ops/lnq-auth/e2e/local_stack.py)
     deno run -A --no-check web/test/annotate-auth-e2e.ts http://localhost:8443 --couch-conf LOCAL.conf
     # --save tests write to whatever db the server uses: never point them at a case someone is reviewing
@@ -175,6 +184,16 @@ so a second reader's chains never mix with the main annotator's.
 - **First use:** Steve's non-expert reads of the 90 NIH cases. The projects come from
   `SlicerLNQ-Chronicler bin/setup-annotate-projects.py --reader pieper`, and the experiment is in
   `SlicerLNQ-Chronicler/docs/nih-reader-study.md`.
+
+**Confidence, timing and checking (2026-12-26).** Every decision records its time and an optional
+confidence (shift+1..5). The **Decisions** tab lists them in the order made, filtered by confidence.
+- **Checking:** `?review=<reader>` (worklist link "check <reader>'s reads", shown to users who are not
+  readers) opens that reader's projects. A save there is the next version of the reader's chain,
+  by the checker.
+- **Agree or override:** Enter on an unchanged decision is an agreement (`checks`). Anything else
+  overrides it: the decision becomes the checker's, and the original goes into `history`.
+- **The reader's versions are never changed.** `plan-training.py --annotator <reader>` still takes
+  the reader's own reads.
 
 **Not yet:**
 - A split tool for confluent clusters (the JEI valley splitter, `CaseState.splitBasin`, is kept).

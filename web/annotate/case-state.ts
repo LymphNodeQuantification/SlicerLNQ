@@ -17,6 +17,9 @@
  */
 import { SparseCodes } from "./residual.ts";
 
+/** A pause this long or longer between two events is not active time (as in `timing.active_s`). */
+export const IDLE_MS = 60_000;
+
 export const ANAT_MASK = 0x0f;
 export const SEL = 0x10;
 export const PREVIEW = 0x20;
@@ -132,7 +135,23 @@ export class CaseState {
 
   // ── events (timestamped, mrson-op shaped so they can become SessionStore logs later) ──
   log(kind: string, data: Record<string, unknown> = {}) {
-    this.events.push({ seq: ++this.seq, t: Date.now(), kind, ...data });
+    this.events.push({ seq: ++this.seq, t: this.clock(), kind, ...data });
+  }
+  /** The time source of events and decisions (tests replace it). */
+  clock: () => number = () => Date.now();
+  /** Active milliseconds from `from` to `to`: the time between consecutive events (and the two ends),
+   *  leaving out every gap of IDLE_MS or more, the rule `timing.active_s` uses for a whole save. */
+  activeMs(from: number, to: number): number {
+    let s = 0, after = to;
+    for (let k = this.events.length - 1; k >= 0 && after > from; k--) {
+      const t = this.events[k].t;
+      if (t > to) continue;
+      const at = Math.max(t, from);
+      if (after - at < IDLE_MS) s += after - at;
+      after = at;
+    }
+    if (after > from && after - from < IDLE_MS) s += after - from;
+    return s;
   }
 
   /** Model slot m's strongest code within `radiusMm` of a voxel, over voxels no cluster has

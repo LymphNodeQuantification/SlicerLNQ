@@ -29,12 +29,33 @@ export interface AnnotateConfig {
   readers?: Record<string, { label: string; projects: AnnotateConfig["projects"] }>;
   /** Set by applyReader: what the page is showing, for the header. */
   study?: string;
+  /** Set by applyReader for ?review=<reader>: whose reads this page is checking. */
+  reviewOf?: string;
+}
+
+/** The query suffix that keeps a page in the same round / check mode on its links ("&round=..."). */
+export function keepQuery(q: URLSearchParams): string {
+  return ["round", "review"].filter((k) => q.get(k)).map((k) => `&${k}=${encodeURIComponent(q.get(k)!)}`).join("");
 }
 
 /** Point the page at the signed-in user's own reader-study projects, if the config lists any for
  *  them. `?round=main` shows the main round's projects instead, VIEW ONLY: a reader study never
- *  writes into another reader's chains. Returns whether this page may save. */
+ *  writes into another reader's chains. Returns whether this page may save.
+ *
+ *  `?review=<reader>` (2026-12-26): CHECK that reader's reads. The page shows the reader's
+ *  projects, and a save is the next version of the reader's chain, by the checker: every decision
+ *  keeps its author, an agreement is recorded with it, and an override keeps the original in the
+ *  decision's history. The reader's own versions are never changed. */
 export function applyReader(cfg: AnnotateConfig, user: string, canWrite: boolean, q: URLSearchParams): boolean {
+  const of = q.get("review");
+  if (of && of !== user) {
+    const rr = cfg.readers?.[of];
+    if (!rr) { cfg.study = `no reader "${of}" in this config · view only`; return false; }
+    cfg.projects = rr.projects;
+    cfg.reviewOf = of;
+    cfg.study = `checking ${of}'s reads (${rr.label})`;
+    return canWrite;
+  }
   const r = cfg.readers?.[user];
   if (!r) return canWrite;
   if (q.get("round") === "main") { cfg.study = "main round · view only"; return false; }
