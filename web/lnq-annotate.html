@@ -173,7 +173,7 @@
 
     <section class="pane" id="pane-model">
       <div id="m-title">—</div>
-      <div class="readout" style="margin-top:6px"><span>threshold <b id="thr-v">—</b></span></div>
+      <div class="readout" style="margin-top:6px"><span>threshold <b id="thr-v">—</b></span><span class="muted"><kbd>←</kbd><kbd>→</kbd> threshold · <kbd>↑</kbd><kbd>↓</kbd> findings</span></div>
       <input type="range" id="thr" min="0" max="1000" value="900" title="this model's probability threshold: its findings are the connected regions above it">
       <div id="thr-n" class="muted">—</div>
       <div class="row muted">smallest listed <input type="number" id="floor" value="0.065" step="0.005" min="0"> mL
@@ -204,7 +204,7 @@
         <div class="row" style="margin-top:6px">
           <button id="b-reset" title="take the decision back: the finding is unset again">Reset to unset</button>
           <button id="b-back" title="Esc: close without deciding (changes are dropped)">Back <kbd>esc</kbd></button>
-          <span class="muted" style="margin-left:auto"><kbd>n</kbd>/<kbd>p</kbd> next / prev unset</span>
+          <span class="muted" style="margin-left:auto"><kbd>↑</kbd>/<kbd>↓</kbd> row above / below · <kbd>n</kbd>/<kbd>p</kbd> next / prev unset</span>
         </div>
       </div>
 
@@ -217,7 +217,7 @@
     </section>
 
     <section class="pane" id="pane-decisions">
-      <h2><span id="d-title">Decisions</span><span class="hint">in the order made · <kbd>n</kbd>/<kbd>p</kbd> step</span></h2>
+      <h2><span id="d-title">Decisions</span><span class="hint">in the order made · <kbd>↑</kbd>/<kbd>↓</kbd> or <kbd>n</kbd>/<kbd>p</kbd> step</span></h2>
       <div class="row muted">confidence
         <select id="d-cut" style="width:auto" title="show the decisions with a confidence at or below this">
           <option value="all">any</option><option value="1">≤ 1</option><option value="2">≤ 2</option><option value="3">≤ 3</option><option value="4">≤ 4</option><option value="5">≤ 5</option></select>
@@ -271,7 +271,7 @@
 
 <footer>
   <kbd>[</kbd><kbd>]</kbd> tab · <kbd>n</kbd><kbd>p</kbd> next / prev unset finding · <kbd>⏎</kbd> accept · <kbd>r</kbd> reject · <kbd>1</kbd>–<kbd>4</kbd> accept as that class ·
-  <kbd>b</kbd> paint · <kbd>e</kbd> erase · <kbd>esc</kbd> back · <kbd>u</kbd> undo · <kbd>↑</kbd><kbd>↓</kbd> slice · <kbd>space</kbd> overlays · <kbd>o</kbd> outline ·
+  <kbd>b</kbd> paint · <kbd>e</kbd> erase · <kbd>esc</kbd> back · <kbd>u</kbd> undo · <kbd>↑</kbd><kbd>↓</kbd> findings (CT tab: slice) · <kbd>⇧↑</kbd><kbd>⇧↓</kbd> slice · <kbd>←</kbd><kbd>→</kbd> threshold · <kbd>space</kbd> overlays · <kbd>o</kbd> outline ·
   <kbd>c</kbd> ruler · <kbd>z</kbd> zoom · <b>shift+move</b> jump · <b>double-click</b> enlarge · <kbd>s</kbd> save · <kbd>?</kbd> help
 </footer>
 <script type="module" src="./lnq-annotate.js"></script>

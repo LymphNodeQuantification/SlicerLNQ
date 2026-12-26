@@ -165,6 +165,7 @@ unset clusters (display only).
     deno run -A --config web/deno.json web/serve.ts --port 8792 --db lnq-dev --chronicle-conf LOCAL.conf
     deno run -A --no-check web/test/annotate-review.ts http://localhost:8792 --case MED_LYMPH_047 --save
     deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save   # Esc, ants, outline, maximize, jump, rulers
+    deno run -A --no-check web/test/annotate-keys.ts http://localhost:8792    # ↑/↓ list, ←/→ threshold, space; the open finding follows the threshold (never saves)
     # confidence, timing, the Decisions tab, checking: two dev servers on the SAME local CouchDB, A's
     # dev user the reader, B's another user (config "user"), and a case with no reader saves yet
     deno run -A --no-check web/test/annotate-check.ts http://localhost:8793 http://localhost:8794 --case MED_LYMPH_021

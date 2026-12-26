@@ -106,7 +106,7 @@
   <h2 style="margin-top:0">One case, start to finish</h2>
   <ol class="steps">
     <li><b>Read the CT</b> on the CT tab: <kbd>↑</kbd><kbd>↓</kbd> or the wheel. Then <kbd>]</kbd> (or <b>Start</b>) for the first model.</li>
-    <li><b>Set the threshold</b> so the smallest findings listed still look like plausible nodes (lower finds fainter ones).</li>
+    <li><b>Set the threshold</b> so the smallest findings listed still look like plausible nodes: click the first row, <kbd>↓</kbd><kbd>↑</kbd> through the list, <kbd>←</kbd><kbd>→</kbd> to move it.</li>
     <li><b>Decide each finding</b>: <kbd>n</kbd> opens the next unset one. Node of this group → <kbd>⏎</kbd>. Not a node → <kbd>r</kbd>.
       Another group → <kbd>1</kbd>–<kbd>4</kbd>. Unsure? <kbd>⇧1</kbd>–<kbd>5</kbd> first. Next opens by itself.</li>
     <li><b>Badly off?</b> Fix the extent first: the local threshold, or paint <kbd>b</kbd> / erase <kbd>e</kbd>. Then decide.</li>
@@ -118,7 +118,7 @@
   <div class="cols">
     <table class="keys">
       <tr class="grp"><td colspan="2">Move around</td></tr>
-      <tr><td><kbd>↑</kbd><kbd>↓</kbd> <kbd>PgUp</kbd><kbd>PgDn</kbd></td><td>slice (×10), in the view under the mouse</td></tr>
+      <tr><td><kbd>↑</kbd><kbd>↓</kbd> <kbd>PgUp</kbd><kbd>PgDn</kbd></td><td>slice (×10), in the view under the mouse; with a list on screen, <kbd>⇧↑</kbd><kbd>⇧↓</kbd></td></tr>
       <tr><td>wheel · <kbd>⌘</kbd>+wheel</td><td>step slices · zoom</td></tr>
       <tr><td><kbd>shift</kbd> + drag</td><td>pan</td></tr>
       <tr><td><kbd>z</kbd></td><td>zoom to the open finding / whole scan</td></tr>
@@ -136,7 +136,9 @@
     </table>
     <table class="keys">
       <tr class="grp"><td colspan="2">Decide</td></tr>
+      <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>open the row above / below (any status)</td></tr>
       <tr><td><kbd>n</kbd> <kbd>p</kbd></td><td>open the next / previous unset finding</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>this model's threshold, lower / higher</td></tr>
       <tr><td>click</td><td>open a finding (list, view or 3D)</td></tr>
       <tr><td><kbd>⏎</kbd> (or <kbd>a</kbd>)</td><td>accept, in this model's group</td></tr>
       <tr><td><kbd>r</kbd></td><td>reject: a false positive</td></tr>

@@ -946,7 +946,7 @@ async function main() {
     if (recomputeBusy) { recomputeAgain = true; return; }
     recomputeBusy = true;
     setTimeout(() => {
-      refreshCand(); renderModelPane(); renderTabs(); fill3d(); drawAll();
+      refreshCand(); followEdit(); renderModelPane(); renderTabs(); renderEdit(); fill3d(); drawAll();
       recomputeBusy = false;
       if (recomputeAgain) { recomputeAgain = false; recompute(); }
     }, 0);
@@ -1064,7 +1064,12 @@ async function main() {
    *  meanwhile), the views move to it, the 3D view turns to it. */
   const openCluster = (c: Cluster, opts: { focusView?: Orientation | null } = {}) => {
     if (edit && edit.c.key === c.key) { goToCluster(c, opts.focusView ?? null); return; }
-    if (!leaveEdit()) return;
+    if (edit) {
+      // picking another finding closes this one undecided, with no Esc needed (Steve, 2026-12-26)
+      dropEdit();
+      // closing a decided one changes the unset list: open the one now listed under that key
+      if (c.status === "unset" && !c.added && c.model >= 0) c = rv.unset(c.model).list.find((x) => x.key === c.key) ?? c;
+    }
     if (tab !== "decisions" && (typeof tab !== "number" || !(c.status === "unset" || c.anatomy === tab || c.model === st.slotOf(tab)))) {
       // a cluster of another tab: go there first
       const t = c.status === "unset" ? models[c.model].bit : c.anatomy;
@@ -1093,6 +1098,35 @@ async function main() {
     focusBox = { lo: c.lo, hi: c.hi };
     if (c.voxels.length) view3d.lookAt(c.lo, c.hi);
     drawAll();
+  };
+  /** Another finding was picked: close this one undecided; any change to its extent is dropped,
+   *  and the toast says so. */
+  const dropEdit = () => {
+    const e = edit;
+    if (!e) return;
+    const changed = editChanged();
+    back();
+    if (changed) toast(`${e.c.id ? `#${e.c.id}` : "The finding you were editing"}: not decided, so its changed extent was dropped`);
+  };
+  /** After the model's threshold moved: an open finding that is one of its unset ones, unchanged,
+   *  follows the list (Steve, 2026-12-26). It takes its new extent, or becomes the finding it merged
+   *  into; when the threshold leaves it out, it is closed. Decided, added or edited ones stay open. */
+  const followEdit = () => {
+    const e = edit;
+    if (!e || e.lifted || e.c.added || e.c.status !== "unset" || e.ce.steps > 0 || typeof tab !== "number") return;
+    const m = st.slotOf(tab);
+    if (e.c.model !== m) return;
+    const now = rv.unset(m).list.find((x) => x.key === e.c.key) ?? rv.clusterAt(e.c.peakIdx, m);
+    if (now === e.c) return;
+    endPaint();
+    e.ce.close();
+    if (!now) {
+      edit = null; brush = "none";
+      st.log("closed-by-threshold", { key: e.c.key, id: e.c.id, code: rv.thr[m] });
+      return;
+    }
+    edit = { ...e, ce: new ClusterEdit(st, now, null), c: now };
+    editStamp++;
   };
   /** Close the editor without deciding: a decided cluster goes back exactly as it was. */
   const back = () => {
@@ -1181,10 +1215,44 @@ async function main() {
   const stepCluster = (dir: 1 | -1) => {
     if (tab === "decisions") { dStep(dir, edit?.c.key ?? null); return; }
     if (typeof tab !== "number") { toast("Open a model's tab first ( ] )"); return; }
-    if (edit && !leaveEdit()) return;
     const rows = rowsOf(tab);
     const at = edit ? rows.findIndex((c) => c.key === edit!.c.key) : dir > 0 ? -1 : 0;
     advance(at, dir);
+  };
+  /** ↑ / ↓ on a model tab or the Decisions tab: open the row above / below the open finding,
+   *  decided or not, the views jumping to it (Steve, 2026-12-26). With none open, ↓ opens the
+   *  first row and ↑ the last. */
+  const listStep = (dir: 1 | -1) => {
+    const rows = tab === "decisions" ? dRows() : typeof tab === "number" ? rowsOf(tab) : [];
+    if (!rows.length) { toast(tab === "decisions" ? "No decision is listed" : "No findings listed at this threshold"); return; }
+    const at = edit ? rows.findIndex((c) => c.key === edit!.c.key) : -1;
+    const j = at < 0 ? (dir > 0 ? 0 : rows.length - 1) : at + dir;
+    if (j < 0 || j >= rows.length) { toast(j < 0 ? "That is the first in the list" : "That is the last in the list"); return; }
+    openCluster(rows[j]);
+  };
+  /** ← / → : this model's threshold, a tenth of a decade per press on round values (… 0.2, 0.25,
+   *  0.32, 0.4, 0.5, 0.63 …); a held key repeats at most every 70 ms. */
+  let nudgeT = 0, nudgeLog: ReturnType<typeof setTimeout> | undefined;
+  const nudgeThreshold = (dir: 1 | -1, repeat: boolean) => {
+    if (typeof tab !== "number") { toast("← / → set a model's threshold: open that model's tab"); return; }
+    const now = performance.now();
+    if (repeat && now - nudgeT < 70) return;
+    nudgeT = now;
+    const bit = tab, m = st.slotOf(bit);
+    const tenth = Math.log10(pLo(rv.thr[m])) * 10;          // within a code (1.2e-3 tenths) of the grid
+    const to = (dir > 0 ? Math.floor(tenth + 0.005) + 1 : Math.ceil(tenth - 0.005) - 1) / 10;
+    const code = Math.min(Math.max(codeOf(10 ** to), codeOf(SLIDER_LO_P)), sliderToCode(TICKS, TICKS, SLIDER_LO_P));
+    if (code === rv.thr[m]) { toast(dir > 0 ? "The threshold is at its top" : "The threshold is at its bottom"); return; }
+    rv.thr[m] = code;
+    thrSlider.value = String(codeToSlider(code, TICKS, SLIDER_LO_P));
+    $("thr-v").textContent = `p ≥ ${fmtP(pLo(code))}`;
+    recompute();
+    // one log entry (and one unsaved mark) per run of presses, as for a slider drag
+    clearTimeout(nudgeLog);
+    nudgeLog = setTimeout(() => {
+      st.log("threshold", { anatomy: anatName(bit), code: rv.thr[m], p: pLo(rv.thr[m]), via: "keys" });
+      st.dirty.add(bit); markUnsaved();
+    }, 400);
   };
   const resetCluster = () => {
     const e = edit;
@@ -1778,10 +1846,19 @@ async function main() {
     if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
     if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "s") { e.preventDefault(); save(false); return; }
     if (k === "ArrowUp" || k === "ArrowDown" || k === "PageUp" || k === "PageDown") {
-      if (tag === "input") el!.blur();         // arrows always move slices, never a focused slider
+      if (tag === "input") el!.blur();         // arrows never move a focused slider
       e.preventDefault();
-      const d = (k === "PageUp" || k === "PageDown" ? 10 : 1) * (k === "ArrowUp" || k === "PageUp" ? 1 : -1);
-      step(activeView, d);
+      const up = k === "ArrowUp" || k === "PageUp";
+      // a list on screen (a model's tab, the Decisions tab): ↑ / ↓ go through it; shift+↑ / ↓ and
+      // page up / down still step slices
+      if (!k.startsWith("Page") && !e.shiftKey && (typeof tab === "number" || tab === "decisions")) { listStep(up ? -1 : 1); return; }
+      step(activeView, (k.startsWith("Page") ? 10 : 1) * (up ? 1 : -1));
+      return;
+    }
+    if ((k === "ArrowLeft" || k === "ArrowRight") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (tag === "input") el!.blur();
+      e.preventDefault();
+      nudgeThreshold(k === "ArrowRight" ? 1 : -1, e.repeat);
       return;
     }
     const conf = /^Digit([1-5])$/.exec(e.code);
@@ -2022,7 +2099,7 @@ async function main() {
     tab: () => tab, setTab, stepTab, complete: () => [...complete], setComplete,
     clickIjk: (ijk: Vec3i) => handleClick(null, ijk, ijkToRas(ijk)),
     rows: () => typeof tab === "number" ? rowsOf(tab).map((c) => ({ key: c.key, id: c.id, status: c.status, anatomy: c.anatomy, model: c.model,
-      voxels: c.voxels.length, ml: rv.ml(c), peakIjk: st.ijkOf(c.peakIdx), lo: c.lo, hi: c.hi })) : [],
+      voxels: c.voxels.length, ml: rv.ml(c), peakIjk: st.ijkOf(c.peakIdx), peakP: pLo(c.peak), lo: c.lo, hi: c.hi })) : [],
     openKey: (key: string) => { const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : null; if (c) openCluster(c); return !!c; },
     setThreshold: (p: number) => { thrSlider.value = String(codeToSlider(codeOf(p), TICKS, SLIDER_LO_P)); thrSlider.dispatchEvent(new Event("input")); thrSlider.dispatchEvent(new Event("change")); },
     threshold: () => typeof tab === "number" ? pLo(rv.thr[st.slotOf(tab)]) : null,

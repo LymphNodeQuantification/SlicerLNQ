@@ -172,10 +172,17 @@ under Display (CT-Abdomen by default). When you are ready, press <b>Start</b> or
 smallest findings at the bottom of the list still look like plausible nodes, and <b>left</b> (lower) to look for
 fainter nodes the model nearly missed. A lower threshold makes every finding bigger and can merge neighbours. Each
 model keeps its own threshold, and it is saved with the case.</p>
+<p><b>From the keyboard:</b> <kbd>→</kbd> raises it and <kbd>←</kbd> lowers it, a tenth of a decade per press
+(… 0.25, 0.32, 0.4, 0.5, 0.63 …); hold the key to keep going. A good way to set it: click the first row, go down the
+list with <kbd>↓</kbd> (the views jump to each finding) and up with <kbd>↑</kbd>, and move the threshold with
+<kbd>←</kbd> <kbd>→</kbd> as you look. If the open finding drops out of the list (the threshold passed its peak), it
+closes; if it grows or merges with a neighbour, it stays open at its new extent.</p>
 
 <h2 id="decide">7 · Step 3 · Decide each finding</h2>
 <ol class="steps">
-  <li><b>Open a finding</b>: press <kbd>n</kbd> (next unset), click its row, click it in a view, or click it in 3D.
+  <li><b>Open a finding</b>: press <kbd>n</kbd> (next unset), click its row, click it in a view, or click it in 3D;
+    <kbd>↓</kbd> / <kbd>↑</kbd> open the row below / above, decided or not. Picking another finding closes the open one
+    without deciding it (an extent you changed but didn't decide is dropped, and a toast says so).
     The views move to it and the editor opens. Crawling black-and-white <b>dashes</b> (marching ants) show its extent in every view.
     <kbd>z</kbd> zooms in on it.</li>
   <li><b>Look at it</b> in all three views, scrolling through it. <kbd>space</kbd> hides the overlays to see the CT itself.</li>
@@ -310,7 +317,7 @@ confidence, the time it took and who made it. Use it to look again at the ones y
 <ul>
   <li><b>confidence</b> narrows the list to the decisions at or below a cutoff (≤ 3, say). <b>no confidence too</b> adds the
     ones without a rating.</li>
-  <li>Click a row (or <kbd>n</kbd> / <kbd>p</kbd>) to open that finding here; decide it again, or change its confidence.</li>
+  <li>Click a row (or <kbd>↑</kbd> / <kbd>↓</kbd>, <kbd>n</kbd> / <kbd>p</kbd>) to open that finding here; decide it again, or change its confidence.</li>
 </ul>
 <figure class="shot side" data-shot="decisions" data-margin="0 0 270 0" data-fs="15">
   <div class="frame"><img src="shots/decisions.webp" alt="The Decisions tab with one decision open" width="312" height="686"></div>
@@ -345,7 +352,9 @@ agreed with it. The worklist shows, per case, how many were rated low, agreed wi
 <h2 id="viewing">13 · Viewing tips</h2>
 <table class="keys">
   <tr><th>To</th><th>Do</th></tr>
-  <tr><td>Step slices</td><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd> (×10), or the mouse wheel. They act on the view under the mouse.</td></tr>
+  <tr><td>Step slices</td><td><kbd>↑</kbd> <kbd>↓</kbd> on the CT and Finish tabs; on a model tab or the Decisions tab,
+    where <kbd>↑</kbd> <kbd>↓</kbd> go through the list, <kbd>shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd>. Everywhere:
+    <kbd>PgUp</kbd> <kbd>PgDn</kbd> (×10), or the mouse wheel. They act on the view under the mouse.</td></tr>
   <tr><td>Zoom</td><td><kbd>⌘</kbd> + wheel; <kbd>z</kbd> zooms in on the open finding, and again back to the whole scan. With <b>link zoom</b> on, all three views zoom together.</td></tr>
   <tr><td>Pan</td><td><kbd>shift</kbd> + drag.</td></tr>
   <tr><td>Enlarge a view</td><td><b>Double-click</b> it (the 3D view too); double-click again, or <kbd>esc</kbd>, to go back.</td></tr>
@@ -402,7 +411,8 @@ agreed with it. The worklist shows, per case, how many were rated low, agreed wi
     downloaded and prepared in the background; the status line (top right) ends with <b>next case ready</b> when it's done, and
     <b>Save &amp; next</b> then opens it in a couple of seconds.</td></tr>
   <tr><td>Keys do nothing</td><td>A text box has the cursor (the notes, or the smallest-listed box). Press <kbd>esc</kbd> or click on a view first.</td></tr>
-  <tr><td>"Accept, reject or go Back first"</td><td>The open finding has changes (painting, a threshold move). Decide it, or press <kbd>esc</kbd> to drop them.</td></tr>
+  <tr><td>"Accept, reject or go Back first"</td><td>The open finding has changes (painting, a threshold move) and you switched
+    tab, used ✓ / ✗ on another row, or clicked where a new finding would start. Decide it, or press <kbd>esc</kbd> to drop them. (Picking another finding from the list just drops them.)</td></tr>
   <tr><td>Clicks paint (or measure) when you don't want them to</td><td>The banner says which mode is on. Press <kbd>esc</kbd>: each press backs out one step.</td></tr>
   <tr><td>Hundreds of tiny findings</td><td>Raise the threshold, or the <b>smallest listed</b> size.</td></tr>
   <tr><td>A case you saved earlier opens empty</td><td>Saves made with the earlier version of the tool (before 2027) are not loaded; the worklist marks them "earlier save ignored".</td></tr>

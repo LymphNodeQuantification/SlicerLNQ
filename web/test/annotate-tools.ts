@@ -64,7 +64,7 @@ const drag = async (x0: number, y0: number, x1: number, y1: number, steps = 12) 
   for (let k = 1; k <= steps; k++) await mouse("mouseMoved", x0 + (x1 - x0) * k / steps, y0 + (y1 - y0) * k / steps, { buttons: 1 });
   await mouse("mouseReleased", x1, y1);
 };
-const NAMED: Record<string, [string, number]> = { Escape: ["Escape", 27], Enter: ["Enter", 13], Delete: ["Delete", 46], ArrowUp: ["ArrowUp", 38], ArrowDown: ["ArrowDown", 40] };
+const NAMED: Record<string, [string, number]> = { Escape: ["Escape", 27], Enter: ["Enter", 13], Delete: ["Delete", 46], ArrowUp: ["ArrowUp", 38], ArrowDown: ["ArrowDown", 40], PageUp: ["PageUp", 33] };
 const key = async (k: string) => {
   const nk = NAMED[k], code = nk ? nk[0] : `Key${k.toUpperCase()}`, vk = nk ? nk[1] : k.toUpperCase().charCodeAt(0);
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: nk ? undefined : k });
@@ -264,7 +264,7 @@ rs = await L("L.rulers()");
 check("dragging an end resizes it", rs[0].mm > want + 5, `${rs[0].mm} mm`);
 check("...and opens no cluster", (await L("L.edit()")) === null);
 // go to it from the list after scrolling away
-await key("ArrowUp"); await key("ArrowUp"); await key("ArrowUp");
+await key("PageUp");   // (on a model tab, the arrow keys go through the findings)
 check("scrolled away from the ruler's slice", (await L("L.sliceIndex()")) !== k0);
 await ev(`document.querySelector('#ruler-body tr td:nth-child(3)').click()`);
 await sleep(300);
