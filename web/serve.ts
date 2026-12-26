@@ -18,6 +18,9 @@
  *   --config FILE           annotate config (project ids per anatomy), served as /config.json
  *   COUCH_URL in the conf   (optional) another CouchDB, e.g. a local throwaway one for save tests:
  *                           then nothing touches lnq-chronicle at all
+ *   --range-delay-ms N      (tests) hold each byte-range response N ms, to watch a CT arrive
+ *                           slab by slab (web/test/annotate-slabs.ts)
+ *   --no-ranges yes         (tests) ignore Range headers, as some proxies do: the app must fall back
  * /auth/me answers for the config's dev user (production: lnq-auth answers it from the
  * signed-in session), so the app's sign-in code path runs unchanged here.
  * /data/ct_lymph_nodes/nrrd/<case>_0000.nrrd serves ONLY the CT; the NIH masks next to it
@@ -26,6 +29,8 @@
 const args = new Map<string, string>();
 for (let i = 0; i < Deno.args.length; i += 2) args.set(Deno.args[i].replace(/^--/, ""), Deno.args[i + 1]);
 const port = Number(args.get("port") ?? 8788);
+const rangeDelayMs = Number(args.get("range-delay-ms") ?? 0);
+const noRanges = args.get("no-ranges") === "yes";
 const payloads = args.get("payloads") ??
   new URL("../../../../lnq-data/web-payloads", import.meta.url).pathname;
 // The ORIGINAL full-resolution tree, served as-is. The source NRRDs are already what the
@@ -112,11 +117,24 @@ async function bundle(entry: string): Promise<string> {
   return new TextDecoder().decode(stdout);
 }
 
+let currentRange: string | null = null;   // the request's Range header (LNQ CT slabs fetch byte ranges)
 async function serveFile(path: string): Promise<Response> {
+  const range = currentRange;              // read before any await: requests interleave
   try {
     const f = await Deno.readFile(path);
+    const m = range && !noRanges ? /^bytes=(\d+)-(\d*)$/.exec(range) : null;
+    if (m) {
+      const a = +m[1], b = m[2] ? Math.min(+m[2], f.length - 1) : f.length - 1;
+      if (a > b || a >= f.length) return new Response("bad range", { status: 416, headers: { "content-range": `bytes */${f.length}` } });
+      if (rangeDelayMs) await new Promise((r) => setTimeout(r, rangeDelayMs));
+      return new Response(f.subarray(a, b + 1), {
+        status: 206,
+        headers: { "content-type": typeOf(path), "content-range": `bytes ${a}-${b}/${f.length}`, "accept-ranges": "bytes", "cache-control": "no-store" },
+      });
+    }
     return new Response(f, {
       headers: {
+        "accept-ranges": "bytes",
         "content-type": typeOf(path),
         // Payload volumes are immutable once published; let the browser keep them.
         // Source volumes and published payloads are immutable; let the browser keep them.
@@ -138,6 +156,7 @@ console.log(`couch    ${couchBase || "(none: offline saves)"}/${db}`);
 
 Deno.serve({ port }, async (req) => {
   const url = new URL(req.url);
+  currentRange = req.headers.get("range");
   let p = decodeURIComponent(url.pathname);
   if (p === "/") p = "/lnq-worklist.html";
 

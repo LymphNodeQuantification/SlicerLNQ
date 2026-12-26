@@ -407,9 +407,10 @@ agreed with it. The worklist shows, per case, how many were rated low, agreed wi
 <table class="keys">
   <tr><th>Problem</th><th>What to do</th></tr>
   <tr><td>"WebGPU not available"</td><td>Use current Chrome or Edge (or Safari 26). Make sure hardware acceleration is on in the browser settings.</td></tr>
-  <tr><td>A case is slow to open</td><td>The first case you open downloads its CT (about 190 MB). While you work, the <b>next</b> case is
-    downloaded and prepared in the background; the status line (top right) ends with <b>next case ready</b> when it's done, and
-    <b>Save &amp; next</b> then opens it in a couple of seconds.</td></tr>
+  <tr><td>A case is slow to open</td><td>The first case you open downloads its CT (about 110 MB). It opens before the CT is all
+    there: the middle slices come first, and a yellow <b>CT arriving</b> note counts the rest in (slices not in yet are black), so
+    you can start reading at once. While you work, the <b>next</b> case is downloaded and prepared in the background; the status
+    line (top right) ends with <b>next case ready</b> when it's done, and <b>Save &amp; next</b> then opens it in a couple of seconds.</td></tr>
   <tr><td>Keys do nothing</td><td>A text box has the cursor (the notes, or the smallest-listed box). Press <kbd>esc</kbd> or click on a view first.</td></tr>
   <tr><td>"Accept, reject or go Back first"</td><td>The open finding has changes (painting, a threshold move) and you switched
     tab, used ✓ / ✗ on another row, or clicked where a new finding would start. Decide it, or press <kbd>esc</kbd> to drop them. (Picking another finding from the list just drops them.)</td></tr>

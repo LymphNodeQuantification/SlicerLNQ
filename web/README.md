@@ -95,6 +95,8 @@ masks are ignored. Plan: `~/.claude/plans/i-want-to-update-twinkly-locket.md`; u
 
     # 1. payloads (once per case; resumable). Python is the only quantizer.
     ~/lnq-data/qc-venv/bin/python web/worker/annotate_payloads.py --all
+    #    then the CT as slabs (any Python with numpy; re-run after step 1 rewrites a meta.json)
+    PythonSlicer web/worker/ct_slabs.py --data ~/lnq-data/idc/ct_lymph_nodes --out ~/lnq-data/web-payloads/ct_lymph_nodes/v1
     # 2. dev server: /couch/* is pinned to the DEV database (production `lnq` is refused)
     deno run -A --config web/deno.json web/serve.ts --port 8791 --db lnq-dev
     # 3. open http://localhost:8791/lnq-annotate-worklist.html
@@ -150,13 +152,27 @@ served from the original NRRD):
   annotators may only create documents.
 - The browser keeps only the current and next case's prepared CT in its cache.
 
+**The CT as slabs (2026-12-26).** `web/worker/ct_slabs.py` stores each CT as 16-slice slabs, each
+its own gzip member (`ct-slabs.bin` in the case's payload folder, the index in `meta.json` under
+`ct.slabs`). Inside a slab, losslessly: the difference from the slice below, the JPEG-LS MED
+predictor within the slice, zigzag, low bytes then high bytes, gzip. The 90 NIH CTs: 15.2 GB of
+gzip NRRD -> 9.0 GB. Not a standard format, for speed; the NRRDs stay the source.
+- **Opening a case** fetches the slabs by HTTP range requests, two at a time, from the middle slice
+  outwards (`annotate/prep-client.ts`), decodes them in workers (`annotate/ctslab.ts`) and shows
+  each as it arrives (slices not in yet are black, with a yellow "CT arriving" note). The complete
+  CT goes into the browser's cache, under the same key as before: the half floats are identical.
+- **The next case** is read straight through (one request) into the cache, as before.
+- **Fallbacks:** a server that ignores range requests gets the whole slab file; a payload without
+  slabs uses the CT NRRD.
+
 **Bits:** 0 axillary · 1 mediastinal · 2 abdominopelvic · 3 inguinal (accepted) · 4 a decided
 cluster held while it is edited · 5 the open cluster's extent · 6 rejected · 7 the current tab's
 unset clusters (display only).
 
 **Checks:**
 
-    deno test -A --no-check web/test/annotate/                         # clusters, quantizer, prep, contour
+    deno test -A --no-check web/test/annotate/                         # clusters, quantizer, prep, contour, CT slabs
+    deno run -A --no-check web/test/ctslab-parity.ts                   # every slab file decodes to its NRRD, voxel for voxel
     deno run -A --no-check web/test/cluster-parity.ts                  # clustersAt vs SimpleITK, 3 cases x 4 models x 3 thresholds
     deno run -A --no-check --config web/deno.json web/test/grow-parity.ts MED_LYMPH_001 MED_LYMPH_047
     deno run -A --no-check web/test/big-node-bench.ts MED_LYMPH_087     # timings; the 4 L cluster vs a dense BFS
@@ -166,6 +182,11 @@ unset clusters (display only).
     deno run -A --no-check web/test/annotate-review.ts http://localhost:8792 --case MED_LYMPH_047 --save
     deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save   # Esc, ants, outline, maximize, jump, rulers
     deno run -A --no-check web/test/annotate-keys.ts http://localhost:8792    # ↑/↓ list, ←/→ threshold, space; the open finding follows the threshold (never saves)
+    # the CT arriving slab by slab: a dev server holding each range response 150 ms (and one ignoring ranges)
+    deno run -A --config web/deno.json web/serve.ts --port 8797 --db lnq-dev --range-delay-ms 150
+    deno run -A --no-check web/test/annotate-slabs.ts http://localhost:8797
+    deno run -A --config web/deno.json web/serve.ts --port 8798 --db lnq-dev --no-ranges yes
+    deno run -A --no-check web/test/annotate-slabs.ts http://localhost:8798 --case MED_LYMPH_047 --no-ranges
     # confidence, timing, the Decisions tab, checking: two dev servers on the SAME local CouchDB, A's
     # dev user the reader, B's another user (config "user"), and a case with no reader saves yet
     deno run -A --no-check web/test/annotate-check.ts http://localhost:8793 http://localhost:8794 --case MED_LYMPH_021

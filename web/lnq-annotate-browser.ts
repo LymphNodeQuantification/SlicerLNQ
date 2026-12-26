@@ -137,7 +137,10 @@ async function main() {
   // the browser's cache when already prepared (the previous case prepares this one in the
   // background), else downloaded and converted in parallel workers (annotate/prep-client.ts).
   const prep = await openCase(caseId, cfg.payloadBase, meta, (m) => status(m));
-  mark(prep.fromCache === 5 ? "prepared (cached)" : `prepare (${prep.fromCache}/5 cached)`);
+  mark(prep.fromCache === 5 ? "prepared (cached)" : `prepare (${prep.fromCache}/5 cached)` + (prep.progressive ? ", CT arriving" : ""));
+  // a CT stored as slabs arrives while the case is already open: each slab shows as it comes in
+  const prog = prep.progressive ?? null;
+  let ctDoneMsg = "";                  // the status once a CT that arrived slab by slab is complete
   const models = [...meta.models].sort((a, b) => a.bit - b.bit);
   const n = meta.grid.dims[0] * meta.grid.dims[1] * meta.grid.dims[2];
   // nothing is accepted until the annotator says so: the label volume starts empty
@@ -387,6 +390,7 @@ async function main() {
     ctx.clearRect(0, 0, c.width, c.height);
     const k = sliceIndex(o), nk = st.dims[NORMAL_AXIS[o]];
     $("l-" + o).textContent = `${o} ${Math.min(nk, Math.max(1, k + 1))} / ${nk}`;
+    if (prog && prog.count < prog.loaded.length) drawArriving(o, ctx, c.width, c.height, k);
     if (!overlaysHidden && typeof tab === "number") {
       drawCand(o, ctx, c.width, c.height);
       if (edit && brush === "none") {         // where the cluster being edited is, in every view
@@ -469,6 +473,22 @@ async function main() {
     ctx.lineJoin = "round";
     ctx.lineWidth = 3.2 * dpr; ctx.strokeStyle = "rgba(0,0,0,0.65)"; ctx.stroke(path);
     ctx.lineWidth = 1.6 * dpr; ctx.strokeStyle = hex(brighter(anatColor(tab))); ctx.stroke(path);
+    ctx.restore();
+  };
+  /** While the CT arrives: say so, and on an axial slice that has not arrived yet, say that. */
+  const drawArriving = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number, k: number) => {
+    const p = prog!, dpr = W / Math.max(1, ov[o].clientWidth);
+    const here = o !== "axial" || (k >= 0 && k < st.dims[2] && p.loaded[Math.floor(k / p.slabs.slab)] === 1);
+    ctx.save();
+    ctx.font = `${12 * dpr}px system-ui, sans-serif`;
+    ctx.fillStyle = "rgba(255,204,51,0.9)";
+    ctx.textAlign = "left";
+    ctx.fillText(`CT arriving · ${p.count} / ${p.loaded.length}`, 8 * dpr, H - 10 * dpr);
+    if (!here) {
+      ctx.font = `${15 * dpr}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.fillText("this slice has not arrived yet", W / 2, H / 2);
+    }
     ctx.restore();
   };
   // marching ants: the extent of the cluster being edited
@@ -620,6 +640,25 @@ async function main() {
   const c3 = $("c3d") as HTMLCanvasElement;
   const view3d = new View3D(gpu, srgb, c3, st, ctHalf, () => drawAll());
   mark("3d");
+  if (prog) {
+    const [dx, dy] = st.dims, sv = dx * dy, K = prog.loaded.length;
+    let first = true;
+    prog.onSlab((z0, z1) => {
+      dev.queue.writeTexture({ texture: ctTex, origin: [0, 0, z0] }, ctHalf.subarray(z0 * sv, z1 * sv),
+        { bytesPerRow: dx * 2, rowsPerImage: dy }, [dx, dy, z1 - z0]);
+      view3d.updateCt(ctHalf, z0, z1);
+      if (first) { first = false; loadTiming["ct-first-slab"] = Math.round(performance.now() - t0); }
+      if (prog.count < K) status(`CT arriving: ${prog.count} / ${K} slabs — you can start reading`);
+      drawAll();
+    });
+    prog.done.then(() => {
+      const s = (performance.now() - t0) / 1000;
+      loadTiming["ct-complete"] = Math.round(s * 1000);
+      st.log("ct-complete", { ms: loadTiming["ct-complete"], first_slab_ms: loadTiming["ct-first-slab"] ?? null, slabs: K });
+      ctDoneMsg = `${st.dims.join("×")} · CT complete in ${s.toFixed(1)} s`;
+      status(ctDoneMsg);
+    }, (e) => status(`the CT did not finish loading: ${(e as Error).message} — reload the page`, true));
+  }
   let fill3dPending = false;
   const fill3d = () => { fill3dPending = true; drawAll(); };
   const fill3dNow = () => {
@@ -2073,21 +2112,22 @@ async function main() {
   const kk = cfg.cases.indexOf(caseId);
   const nextCase = kk >= 0 && cfg.cases.length > 1 ? cfg.cases[(kk + 1) % cfg.cases.length] : null;
   const prefetch: PrefetchState = { caseId: nextCase ?? "", done: !nextCase };
-  const readyMsg = () => loadedMsg + (prefetch.done && nextCase && !prefetch.skipped && !prefetch.error ? " · next case ready" : "");
+  const readyMsg = () => (ctDoneMsg || loadedMsg) + (prefetch.done && nextCase && !prefetch.skipped && !prefetch.error ? " · next case ready" : "");
   (globalThis as unknown as { __lnqaPrefetch: PrefetchState }).__lnqaPrefetch = prefetch;
   pruneCache(nextCase ? [caseId, nextCase] : [caseId]);
   if (nextCase && !q.has("noprefetch")) {
-    setTimeout(() => {
+    // not while this case's CT is still arriving: it would share the bandwidth
+    (prog ? prog.done : Promise.resolve()).catch(() => {}).then(() => setTimeout(() => {
       prefetchCase(nextCase, cfg.payloadBase,
         async () => (await authFetch(`${cfg.payloadBase}/${nextCase}/meta.json`, { cache: "no-store" })).json(), prefetch)
         .then(() => {
           if (prefetch.error || prefetch.skipped) console.warn(`next case ${nextCase} not prepared: ${prefetch.error ?? prefetch.skipped}`);
           else console.info(`next case ${nextCase} prepared in ${prefetch.ms} ms (${prefetch.fromCache}/5 already cached)`);
-          if ($("status").textContent === loadedMsg) status(readyMsg());
+          if ($("status").textContent === (ctDoneMsg || loadedMsg)) status(readyMsg());
         });
-    }, 1500);
+    }, 1500));
   }
-  status(loadedMsg);
+  if (!prog || prog.count < prog.loaded.length) status(prog ? `CT arriving: ${prog.count} / ${prog.loaded.length} slabs — you can start reading` : loadedMsg);
   mark("first-frame");
   console.info("LNQ Annotate load timing (ms)", loadTiming);
   st.log("load-timing", loadTiming);
@@ -2095,6 +2135,11 @@ async function main() {
   // test seam (web/test/annotate-review.ts, annotate-tools.ts, help/capture-shots.ts)
   (globalThis as unknown as { __lnqa: unknown }).__lnqa = {
     st, rv, cfg, caseId, save, undo, toggleWhole, me, canWrite, authStats, getDoc, ready: true, loadTiming,
+    /** A CT arriving slab by slab: how far it is (null: it was not). */
+    ctProgress: () => prog && { count: prog.count, total: prog.loaded.length, loaded: Array.from(prog.loaded), slab: prog.slabs.slab },
+    ctDone: () => prog ? prog.done.then(() => true, (e: Error) => e.message) : Promise.resolve(true),
+    /** A checksum of the whole CT as the views have it (half floats), to compare with the NRRD's. */
+    ctSum: () => { let h = 0; for (let i = 0; i < ctHalf.length; i++) h = (Math.imul(h, 31) + ctHalf[i]) | 0; return h; },
     unsaved: () => unsaved,
     tab: () => tab, setTab, stepTab, complete: () => [...complete], setComplete,
     clickIjk: (ijk: Vec3i) => handleClick(null, ijk, ijkToRas(ijk)),

@@ -4,7 +4,10 @@
  * prepared in the background) is a disk read instead of a download plus seconds of decoding.
  *
  *   CT          gzip NRRD int16 (~190 MB) -> raw half floats (r16float texture data, ~360 MB)
- *               + a small JSON (dims, ijkToRAS, HU range)
+ *               + a small JSON (dims, ijkToRAS, HU range); or, when the payload has them, LNQ CT
+ *               slabs (annotate/ctslab.ts, ~110 MB): the case being opened fetches them by range
+ *               requests in any order and shows each as it arrives (fetchCtSlabs); the next case
+ *               reads the file straight through. The prepared data is the same either way.
  *   q-<model>   gzip NRRD uint16 codes, dense (~360 MB decoded, mostly zeros) -> the sparse
  *               index/code arrays the editor uses (typically well under 10 MB)
  *
@@ -19,6 +22,7 @@
 import { type NrrdHeader, type NrrdSink, readNrrd, voxelsOf } from "./nrrd-typed.ts";
 import { int16ToHalfTable } from "./half.ts";
 import { SparseCodes } from "./residual.ts";
+import { CODEC, type CtSlabs, decodeSlab, inflate, slabCount, slabZ } from "./ctslab.ts";
 
 export const PREP_CACHE = "lnq-annotate-prep-v1";
 /** Caches of earlier app versions, deleted on start (the old CT cache was never read back). */
@@ -35,18 +39,25 @@ export interface PrepItem {
   label: string;
   /** Expected compressed size, for progress (optional). */
   size?: number;
+  /** The CT as LNQ CT slabs (url is then the slab file). */
+  slabs?: CtSlabs;
+  ijkToRAS?: number[];
 }
 
 interface MetaLike {
-  ct: { url: string; size: number };
+  ct: { url: string; size: number; slabs?: CtSlabs };
+  grid?: { ijkToRAS: number[] };
   models: { bit: number; model: string; anatomy: string; file: string; size?: number; sha256?: string }[];
 }
 
 /** The prepared items of one case, CT first, then the models in bit order. */
 export function caseItems(origin: string, appBase: string, payloadBase: string, caseId: string, meta: MetaLike): PrepItem[] {
   const root = `${origin}${PREFIX}${encodeURIComponent(caseId)}/`;
-  const ctUrl = new URL(meta.ct.url.replace(/^\//, ""), appBase).href;
-  const items: PrepItem[] = [{ kind: "ct", url: ctUrl, key: `${root}ct-${meta.ct.size}.f16`, label: "CT", size: meta.ct.size }];
+  // the key names the CT by its NRRD's size either way: the prepared half floats are identical
+  const s = meta.ct.slabs?.codec === CODEC ? meta.ct.slabs : undefined;
+  const ctUrl = s ? new URL(`${payloadBase}/${caseId}/${s.file}`, appBase).href : new URL(meta.ct.url.replace(/^\//, ""), appBase).href;
+  const items: PrepItem[] = [{ kind: "ct", url: ctUrl, key: `${root}ct-${meta.ct.size}.f16`, label: "CT", size: s ? s.size : meta.ct.size,
+    slabs: s, ijkToRAS: meta.grid?.ijkToRAS }];
   for (const m of [...meta.models].sort((a, b) => a.bit - b.bit)) {
     items.push({ kind: "q", url: new URL(`${payloadBase}/${caseId}/${m.file}`, appBase).href,
       key: `${root}${m.model}-${(m.sha256 ?? `size${m.size ?? 0}`).slice(0, 16)}.sparse`, label: `${m.anatomy} model`, size: m.size });
@@ -249,8 +260,24 @@ export async function prepareItem(item: PrepItem, o: PrepOptions): Promise<{ cac
   } : undefined, o.needData);
   let info: CtInfo;
   try {
-    await readNrrd(res.body, item.label, sink, o.onBytes);
-    info = sink.info();
+    if (item.slabs) {
+      // slabs straight through, in z order: the same chunks the NRRD would have given
+      const sl = item.slabs, sv = sl.dims[0] * sl.dims[1];
+      const out = o.needData ? new Uint16Array(sv * sl.dims[2]) : null;
+      let lo = 32767, hi = -32768;
+      await readSlabsInOrder(res.body, sl, o.onBytes, (z0, _z1, half, r) => {
+        lo = Math.min(lo, r[0]); hi = Math.max(hi, r[1]);
+        if (out) out.set(half, z0 * sv);
+        if (streaming) {
+          try { sc.ctl!.enqueue(new Uint8Array(half.buffer, half.byteOffset, half.byteLength)); } catch { streaming = false; }
+        }
+      });
+      sink.out = out;
+      info = { dims: sl.dims, ijkToRAS: item.ijkToRAS ?? [], range: [lo, hi] };
+    } else {
+      await readNrrd(res.body, item.label, sink, o.onBytes);
+      info = sink.info();
+    }
   } catch (e) {
     try { sc.ctl?.error(e); } catch { /* the cache gave up already */ }
     await put?.catch(() => {});
@@ -265,4 +292,57 @@ export async function prepareItem(item: PrepItem, o: PrepOptions): Promise<{ cac
     else await o.cache!.delete(item.key).catch(() => false);
   }
   return { cached: false };
+}
+
+// ── LNQ CT slabs ─────────────────────────────────────────────────────────────────
+
+/** The whole slab file as one stream: decode each member as soon as its bytes are in, in z order. */
+async function readSlabsInOrder(body: ReadableStream<Uint8Array>, s: CtSlabs, onBytes: ((n: number) => void) | undefined,
+  each: (z0: number, z1: number, half: Uint16Array, range: [number, number]) => void): Promise<void> {
+  const reader = body.getReader(), K = slabCount(s), [nx, ny] = s.dims;
+  let k = 0, buf = new Uint8Array(s.offsets[1] - s.offsets[0]), have = 0;
+  while (k < K) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    onBytes?.(value.length);
+    let off = 0;
+    while (off < value.length && k < K) {
+      const take = Math.min(buf.length - have, value.length - off);
+      buf.set(value.subarray(off, off + take), have);
+      have += take; off += take;
+      if (have < buf.length) break;
+      const [z0, z1] = slabZ(s, k);
+      const half = new Uint16Array((z1 - z0) * nx * ny);
+      each(z0, z1, half, decodeSlab(await inflate(buf), nx, ny, z1 - z0, half));
+      if (++k < K) { buf = new Uint8Array(s.offsets[k + 1] - s.offsets[k]); have = 0; }
+    }
+  }
+  if (k < K) throw new Error(`CT: the download ended after ${k} of ${K} slabs`);
+}
+
+/** The server answered a range request with the whole file: fetch the CT another way. */
+export class NoRangeError extends Error {}
+
+/** Fetch and decode these slabs of the CT, one at a time in this order, each by an HTTP range
+ *  request (the case being opened: the page shows each slab as it arrives). */
+export async function fetchCtSlabs(item: PrepItem, which: number[], lowPriority: boolean,
+  onSlab: (k: number, z0: number, z1: number, half: Uint16Array, range: [number, number]) => void,
+  onBytes?: (n: number) => void): Promise<void> {
+  const s = item.slabs;
+  if (!s) throw new Error("fetchCtSlabs: not a slab CT");
+  const [nx, ny] = s.dims;
+  for (const k of which) {
+    const a = s.offsets[k], b = s.offsets[k + 1];
+    const res = await fetch(item.url, { credentials: "same-origin", priority: lowPriority ? "low" : "high",
+      headers: { Range: `bytes=${a}-${b - 1}` } } as RequestInit);
+    if (!res.ok) throw new HttpError(res.status, `CT slab ${k}: HTTP ${res.status}`);
+    if (res.status !== 206) { await res.body?.cancel(); throw new NoRangeError(`CT slab ${k}: the server sent the whole file (HTTP ${res.status})`); }
+    const member = new Uint8Array(await res.arrayBuffer());
+    if (member.length !== b - a) throw new Error(`CT slab ${k}: ${member.length} bytes, expected ${b - a}`);
+    onBytes?.(member.length);
+    const [z0, z1] = slabZ(s, k);
+    const half = new Uint16Array((z1 - z0) * nx * ny);
+    const r = decodeSlab(await inflate(member), nx, ny, z1 - z0, half);
+    onSlab(k, z0, z1, half, r);
+  }
 }

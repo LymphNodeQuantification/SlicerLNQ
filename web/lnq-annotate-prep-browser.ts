@@ -5,18 +5,33 @@
  * at low priority, for the next case in the worklist.
  *
  *   in:  { id, item: PrepItem, needData, lowPriority }
+ *        { id, item, slabs: [k, ...], lowPriority }     a slab CT: fetch just these slabs, in order,
+ *                                                       by range requests (annotate/prep.ts fetchCtSlabs)
  *   out: { id, type: "bytes", n }                       download progress (throttled)
+ *        { id, type: "slab", k, z0, z1, data, range }   one decoded slab, as half floats (transferred)
  *        { id, type: "data", data, info? }              the prepared data (transferred)
  *        { id, type: "done", cached }                   finished, including the cache write
- *        { id, type: "error", message, status? }        status 401 = the sign-in expired
+ *        { id, type: "error", message, status?, noRange? }  status 401 = the sign-in expired;
+ *                                                       noRange: the server ignores range requests
  */
-import { HttpError, PREP_CACHE, type PrepItem, prepareItem } from "./annotate/prep.ts";
+import { fetchCtSlabs, HttpError, NoRangeError, PREP_CACHE, type PrepItem, prepareItem } from "./annotate/prep.ts";
 
 const post = (m: Record<string, unknown>, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(m, transfer);
 
 self.onmessage = async (e: MessageEvent) => {
-  const { id, item, needData, lowPriority } = e.data as { id: number; item: PrepItem; needData: boolean; lowPriority?: boolean };
+  const { id, item, needData, lowPriority, slabs } = e.data as { id: number; item: PrepItem; needData: boolean; lowPriority?: boolean; slabs?: number[] };
+  if (slabs) {
+    try {
+      await fetchCtSlabs(item, slabs, !!lowPriority, (k, z0, z1, half, range) => post({ id, type: "slab", k, z0, z1, data: half.buffer, range }, [half.buffer as ArrayBuffer]),
+        (n) => post({ id, type: "bytes", n }));
+      post({ id, type: "done" });
+    } catch (err) {
+      post({ id, type: "error", message: (err as Error).message ?? String(err), status: err instanceof HttpError ? err.status : undefined,
+        noRange: err instanceof NoRangeError });
+    }
+    return;
+  }
   let cache: Cache | null = null;
   try { cache = await caches.open(PREP_CACHE); } catch { /* storage blocked: prepare in memory only */ }
   let bytes = 0, last = 0;

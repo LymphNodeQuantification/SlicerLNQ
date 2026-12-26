@@ -46,18 +46,14 @@ export class View3D {
     this.ctx.configure({ device: dev, format: navigator.gpu.getPreferredCanvasFormat(), viewFormats: [srgb], alphaMode: "opaque" });
     this.scene = new SceneRenderer(gpu, srgb);
     // the CT as bytes over [HU_LO, HU_HI], one table lookup per sample (half-float bits -> byte)
-    const tab = new Uint8Array(65536);
+    const tab = this.ctTab;
     for (let h = 0; h < 65536; h++) {
       const f = halfToFloat(h);
       tab[h] = Number.isFinite(f) ? Math.max(0, Math.min(255, Math.round(((f - HU_LO) / (HU_HI - HU_LO)) * 255))) : 0;
     }
     this.ctCrop = cropOf([0, 0, 0], st.dims.map((d) => d - 1) as Vec3i, 24e6);
-    const { dims, stride } = this.ctCrop, [dx, dy] = st.dims;
-    const bytes = new Uint8Array(dims[0] * dims[1] * dims[2]);
-    for (let z = 0; z < dims[2]; z++) for (let y = 0; y < dims[1]; y++) {
-      const row = ((z * stride) * dy + y * stride) * dx, o = (z * dims[1] + y) * dims[0];
-      for (let x = 0; x < dims[0]; x++) bytes[o + x] = tab[ctHalf[row + x * stride]];
-    }
+    const { dims, stride } = this.ctCrop;
+    const bytes = this.ctBytes(ctHalf, 0, dims[2]);
     const sp = st.spacing.map((v) => v * stride) as Vec3;
     this.ct = new ImageField(dev, bytes, dims as Vec3, sp, this.boneLut(), {
       clim: [0, 255], ijkToRAS: subMatrix(st, this.ctCrop), opacityUnitDistance: Math.min(...sp), shade: [0.25, 0.8, 0.25, 20],
@@ -65,6 +61,25 @@ export class View3D {
     this.build();
     attachCameraControls(canvas, this.cam, { onChange: () => this.onChange() });
     this.frameAll();
+  }
+
+  private readonly ctTab = new Uint8Array(65536);
+  /** The strided CT bytes of crop slices [cz0, cz1). */
+  private ctBytes(ctHalf: Uint16Array, cz0: number, cz1: number): Uint8Array {
+    const { dims, stride } = this.ctCrop, [dx, dy] = this.st.dims, tab = this.ctTab;
+    const bytes = new Uint8Array(dims[0] * dims[1] * (cz1 - cz0));
+    for (let z = cz0; z < cz1; z++) for (let y = 0; y < dims[1]; y++) {
+      const row = ((z * stride) * dy + y * stride) * dx, o = ((z - cz0) * dims[1] + y) * dims[0];
+      for (let x = 0; x < dims[0]; x++) bytes[o + x] = tab[ctHalf[row + x * stride]];
+    }
+    return bytes;
+  }
+  /** CT slices [z0, z1) have arrived (a CT loading slab by slab): refresh the bones there. */
+  updateCt(ctHalf: Uint16Array, z0: number, z1: number) {
+    const stride = this.ctCrop.stride, cz0 = Math.ceil(z0 / stride), cz1 = Math.min(this.ctCrop.dims[2], Math.ceil(z1 / stride));
+    if (cz1 <= cz0) return;
+    this.ct.updateSlab(cz0, this.ctBytes(ctHalf, cz0, cz1), cz1 - cz0);
+    this.onChange();
   }
 
   /** Bones only: transparent below the threshold, ivory above. */
