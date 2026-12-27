@@ -24,11 +24,11 @@
     <li><a href="#worklist">The worklist</a></li>
     <li><a href="#screen">The case screen</a></li>
     <li><a href="#ct">Step 1 · Read the CT</a></li>
-    <li><a href="#tab">Step 2 · A model's tab</a></li>
-    <li><a href="#decide">Step 3 · Decide each finding</a></li>
+    <li><a href="#tab">Steps 2–5 · A model's findings</a> (<a href="#mosaic">the mosaic</a>)</li>
+    <li><a href="#decide">Deciding each finding</a></li>
     <li><a href="#adjust">Adjusting a finding</a></li>
     <li><a href="#missed">Missed nodes</a></li>
-    <li><a href="#finish">Step 4 · Finish and save</a></li>
+    <li><a href="#finish">Step 6 · Finish and save</a></li>
     <li><a href="#decisions">The Decisions tab</a></li>
     <li><a href="#checking">Checking someone's reads</a></li>
     <li><a href="#viewing">Viewing tips</a></li>
@@ -48,7 +48,7 @@
 <p><span class="sw ax"></span> axillary &nbsp; <span class="sw med"></span> mediastinal &nbsp; <span class="sw abd"></span> abdominopelvic &nbsp; <span class="sw ing"></span> inguinal</p>
 <p>Each model gives a probability at every voxel. Above a threshold, its probability forms <b>findings</b>: connected
 regions, usually one node, sometimes several confluent nodes that touch (they come as one finding, and that is fine).
-For each model, in its own tab, you go down the list of its findings and decide each one:</p>
+For each model, in its own step, you go down the list of its findings and decide each one:</p>
 <ul>
   <li><b>Accept</b> it: it is a lymph node (or nodes) of this group.</li>
   <li><b>Reject</b> it: it is not a lymph node (a vessel, bowel, muscle, bone…): a false positive.</li>
@@ -115,7 +115,8 @@ after 72 hours; if it has expired, ask for a new one.</p>
 </figure>
 
 <h2 id="screen">4 · The case screen</h2>
-<p>A case opens on the <b>CT</b> tab: just the scan, no overlays.</p>
+<p>A case opens on step <b>1: CT</b>: just the scan, no overlays. The side panel shows the <b>six steps</b> of a case,
+numbered in order (1: CT, 2–5: one per model, 6: Finish), with <b>Next</b> right under them.</p>
 <figure class="shot" data-shot="case">
   <div class="frame"><img src="shots/case.webp" alt="A case open on the CT tab: the axial view, coronal, sagittal and 3D, and the side panel" width="1440" height="900"></div>
   <ol class="callouts">
@@ -124,8 +125,8 @@ after 72 hours; if it has expired, ask for a new one.</p>
     <li data-t="worklist guide cheat" data-at="520,120" data-label="Worklist · help">Back to the worklist; this guide; the cheat sheet (<kbd>?</kbd>).</li>
     <li data-t="who" data-at="560,230" data-label="You">Who is signed in, and <b>sign out</b>. "view only" here means you can't save.</li>
     <li data-t="status" data-at="1020,120" data-label="Status">Loading progress; errors show here in red.</li>
-    <li data-t="tabs" data-at="985,175" data-label="Tabs">CT, one per model with its decided/total count, and Finish.</li>
-    <li data-t="pane start" data-at="985,290" data-label="This tab">What to do here, and <b>Start</b>: the first model's tab.</li>
+    <li data-t="tabs" data-at="985,175" data-label="Steps">1: CT, 2–5 one per model with its decided/total count, 6: Finish. <b>Next</b>, under them, goes on to the next step; <b>Decisions</b> is beside it.</li>
+    <li data-t="pane start" data-at="985,290" data-label="This step">What to do here.</li>
     <li data-t="axial" data-at="120,300" data-label="Axial (main view)" data-style="tag">Step through it slice by slice with <kbd>↑</kbd> <kbd>↓</kbd>.</li>
     <li data-t="coronal" data-at="780,290" data-label="Coronal" data-style="tag">Coronal and sagittal follow wherever you click. <b>Double-click</b> any view to enlarge it; again to go back.</li>
     <li data-t="sagittal" data-at="780,570" data-label="Sagittal" data-style="tag">Hold <kbd>shift</kbd> and move the mouse (no button) to move the other views to the spot under it.</li>
@@ -138,12 +139,14 @@ after 72 hours; if it has expired, ask for a new one.</p>
 
 <h2 id="ct">5 · Step 1 · Read the CT</h2>
 <p>Scroll through the scan first, the way you would read it, before any model output is drawn: <kbd>↑</kbd> <kbd>↓</kbd>
-(<kbd>PgUp</kbd> <kbd>PgDn</kbd> jump 10), or the mouse wheel over any view. Change the window with the preset menu
-under Display (CT-Abdomen by default). When you are ready, press <b>Start</b> or <kbd>]</kbd> for the first model's tab.
-<kbd>[</kbd> and <kbd>]</kbd> move between tabs at any time; nothing locks.</p>
+(<kbd>PgUp</kbd> <kbd>PgDn</kbd> jump 10), the mouse wheel, or a left-drag up and down in any view (it moves by
+distance: 100 pixels of mouse travel is 30 mm of tissue, in every view and every scan). Change the window with the
+preset menu under Display (CT-Abdomen by default; Display and Rulers are folded away until you click their names).
+When you are ready, press <b>Next</b> (under the steps) or <kbd>]</kbd> for step 2. <kbd>[</kbd> and <kbd>]</kbd> move
+between the steps at any time; nothing locks.</p>
 
-<h2 id="tab">6 · Step 2 · A model's tab</h2>
-<p>Each model's tab shows that model's findings, and only those:</p>
+<h2 id="tab">6 · Steps 2–5 · A model's findings</h2>
+<p>Each model's step shows that model's findings, and only those:</p>
 <ul>
   <li>In the views, each <b>unset</b> finding is <b>outlined</b> in the model's colour. Accepted ones are <b>filled</b>
     in it; rejected ones are faint red.</li>
@@ -154,20 +157,20 @@ under Display (CT-Abdomen by default). When you are ready, press <b>Start</b> or
   <div class="frame"><img src="shots/tab.webp" alt="The abdominopelvic tab: findings outlined in the views and shown in 3D, the threshold and the list in the panel" width="1440" height="900"></div>
   <ol class="callouts">
     <li data-t="tab" data-at="985,80" data-label="This model's tab">Decided / total for this model.</li>
-    <li data-t="thr" data-at="985,165" data-label="Threshold">This model's probability threshold. Drag it and the findings, the outlines and the 3D view follow.</li>
+    <li data-t="thr" data-at="985,165" data-label="Global threshold">One threshold for <b>all</b> of this model's findings (each finding also has its own, local threshold in its editor). Drag it and the findings, the outlines, the mosaic and the 3D view follow. Beside it: the <a href="#mosaic">mosaic</a> buttons.</li>
     <li data-t="thrn" data-at="985,215" data-label="Counts">Unset and decided findings, and how many are smaller than the floor (not listed).</li>
     <li data-t="floor" data-at="985,255" data-label="Smallest listed">Findings smaller than this are not listed and stay out of the label. 0.065 mL is a sphere 5 mm across.</li>
     <li data-t="sort" data-at="985,300" data-label="Order">Largest first, or head to foot.</li>
     <li data-t="chip" data-at="985,345" data-label="A finding">Its decision (○ unset), volume and any flags. Click the row to open it.</li>
     <li data-t="big" data-at="985,390" data-label="Large">50 mL or more: look twice. Big outputs are often false positives, but some are real bulky nodes.</li>
     <li data-t="acc rej" data-at="985,435" data-label="✓ · ✗">Accept or reject it straight from the list.</li>
-    <li data-t="rest complete" data-at="985,560" data-label="Accept the rest · Mark complete">See <a href="#finish">Step 4</a>.</li>
-    <li data-t="next" data-at="985,620" data-label="Next tab">The next model (or <kbd>]</kbd>).</li>
+    <li data-t="rest complete" data-at="985,560" data-label="Accept the rest · Mark complete">See <a href="#finish">Step 6</a>.</li>
+    <li data-t="next" data-at="985,620" data-label="Next">Under the steps: the next step (or <kbd>]</kbd>).</li>
     <li data-t="outline" data-at="250,200" data-label="Unset: outlined">An unset finding in this slice. Click it to open it.</li>
     <li data-t="view3d" data-at="790,800" data-label="Findings in 3D">Click one to open it; <kbd>shift</kbd>+move moves the slices to the point under the mouse.</li>
   </ol>
 </figure>
-<h3>Setting the threshold</h3>
+<h3>Setting the global threshold</h3>
 <p>It starts at p ≥ 0.5, close to what the model would output by itself. Drag it <b>right</b> (higher) until the
 smallest findings at the bottom of the list still look like plausible nodes, and <b>left</b> (lower) to look for
 fainter nodes the model nearly missed. A lower threshold makes every finding bigger and can merge neighbours. Each
@@ -178,12 +181,30 @@ list with <kbd>↓</kbd> (the views jump to each finding) and up with <kbd>↑</
 <kbd>←</kbd> <kbd>→</kbd> as you look. If the open finding drops out of the list (the threshold passed its peak), it
 closes; if it grows or merges with a neighbour, it stays open at its new extent.</p>
 
-<h2 id="decide">7 · Step 3 · Decide each finding</h2>
+<h3 id="mosaic">The mosaic: every finding at once</h3>
+<p>Beside the global threshold, <b>Ax</b>, <b>Sag</b> and <b>Cor</b> replace the views with a <b>mosaic</b>: one tile
+per finding in the list, in the list's order, each centred on its finding (its strongest voxel), all at the same scale.
+Each tile is labelled with its place in the list, its decision, volume and peak probability; its own finding is
+outlined boldly, the model's other findings thinly. The button again (or <kbd>esc</kbd>) brings the views back.</p>
+<ul>
+  <li><b>Drag the global threshold with the mosaic on</b> to see what it does to every finding side by side: which grow
+    into neighbouring tissue (they need a threshold of their own), which merge, which vanish, and which are not nodes at
+    all. While you drag, the tiles keep their places (new ones are added at the end); when you let go they take the
+    list's order again.</li>
+  <li><b>Scroll, zoom and pan in any tile</b> (wheel or left-drag, <kbd>⌘</kbd>+wheel or right-drag, <kbd>shift</kbd>+drag)
+    and every tile moves the same way, each around its own finding.</li>
+  <li><b>Click a tile</b> to open that finding in the editor (the tile gets a white frame); decide it with the keys as usual,
+    and <kbd>↓</kbd> <kbd>↑</kbd> go on through the tiles. <b>Double-click</b> a tile to open the finding in the slice views.
+    Painting, erasing and rulers work in the slice views, so <kbd>b</kbd>, <kbd>e</kbd> or <kbd>c</kbd> close the mosaic.</li>
+  <li>The Decisions tab has the same buttons: a mosaic of every decision listed.</li>
+</ul>
+
+<h2 id="decide">7 · Deciding each finding</h2>
 <ol class="steps">
   <li><b>Open a finding</b>: press <kbd>n</kbd> (next unset), click its row, click it in a view, or click it in 3D;
     <kbd>↓</kbd> / <kbd>↑</kbd> open the row below / above, decided or not. Picking another finding closes the open one
     without deciding it (an extent you changed but didn't decide is dropped, and a toast says so).
-    The views move to it and the editor opens. Crawling black-and-white <b>dashes</b> (marching ants) show its extent in every view.
+    The views move to it and the editor opens <b>under the list</b> (the list stays where it is). Crawling black-and-white <b>dashes</b> (marching ants) show its extent in every view.
     <kbd>z</kbd> zooms in on it.</li>
   <li><b>Look at it</b> in all three views, scrolling through it. <kbd>space</kbd> hides the overlays to see the CT itself.</li>
   <li><b>Decide</b>:
@@ -197,7 +218,7 @@ closes; if it grows or merges with a neighbour, it stays open at its new extent.
     <b>confidence</b> buttons: 1 = low, 5 = high. The same number again clears it. Leave it empty when there is nothing to say;
     it is there so the doubtful decisions can be found again, by you or by whoever checks your reads
     (<a href="#decisions">the Decisions tab</a>).</li>
-  <li>The next unset finding opens by itself. Keep going until the tab has none left.</li>
+  <li>The next unset finding opens by itself. Keep going until the step has none left.</li>
 </ol>
 <p>Every decision also records <b>how long it took</b> (active time since your previous decision, and how long the finding was
 open), and every step you take is kept in the case's log, so a decision can be replayed and checked later.</p>
@@ -229,7 +250,7 @@ another group shows <b>→ inguinal</b> here and <b>✓ from abd/pelvic</b> in t
     <li data-t="rej" data-at="440,265" data-label="✗ rejected">A false positive: saved as "not a node", so the model learns from it.</li>
     <li data-t="to" data-at="440,305" data-label="→ another group">Accepted as inguinal: in the inguinal label, listed in both tabs.</li>
     <li data-t="unset" data-at="440,345" data-label="○ unset">Still to decide.</li>
-    <li data-t="rest complete" data-at="440,545" data-label="Accept the rest · Mark complete">See <a href="#finish">Step 4</a>.</li>
+    <li data-t="rest complete" data-at="440,545" data-label="Accept the rest · Mark complete">See <a href="#finish">Step 6</a>.</li>
   </ol>
 </figure>
 <h3>Changing your mind</h3>
@@ -285,14 +306,16 @@ then Accept. Either way it joins the list.</p>
   </ol>
 </figure>
 
-<h2 id="finish">10 · Step 4 · Finish and save</h2>
+<h2 id="finish">10 · Step 6 · Finish and save</h2>
 <ul>
-  <li><b>Accept the rest</b> accepts every unset finding in the tab as it is, in one step (it asks first). Use it when you have
+  <li><b>Accept the rest</b> accepts every unset finding in the step as it is, in one go (it does not ask). Use it when you have
     looked at them all and the rest are fine. <kbd>u</kbd> undoes it.</li>
   <li><b>Mark complete</b> becomes available when the tab has nothing unset. Lowering the threshold later can list new
     findings; the anatomy is then no longer complete until you decide them.</li>
-  <li>The <b>Finish</b> tab sums up the case per group and marks every finished one complete.</li>
-  <li>Add a note if useful, then <b>Save &amp; next</b>.</li>
+  <li>Step <b>6: Finish</b> sums up the case per group and marks every finished one complete.</li>
+  <li>Add a note if useful, then <b>Save &amp; next</b> (at step 6, <b>Next</b> under the steps does the same). The button
+    counts the save's steps as they finish, with a bar under it, then opens the next case. The line under the buttons says how
+    far the next case's preparation is; <b>ready ✓</b> means it opens at once.</li>
 </ul>
 <figure class="shot side" data-shot="finish" data-margin="0 0 260 0" data-fs="15">
   <div class="frame"><img src="shots/finish.webp" alt="The Finish tab, Display options and the Case section" width="323" height="699"></div>
@@ -352,9 +375,11 @@ agreed with it. The worklist shows, per case, how many were rated low, agreed wi
 <h2 id="viewing">13 · Viewing tips</h2>
 <table class="keys">
   <tr><th>To</th><th>Do</th></tr>
-  <tr><td>Step slices</td><td><kbd>↑</kbd> <kbd>↓</kbd> on the CT and Finish tabs; on a model tab or the Decisions tab,
+  <tr><td>Step slices</td><td><kbd>↑</kbd> <kbd>↓</kbd> on steps 1 and 6; on a model's step or the Decisions tab,
     where <kbd>↑</kbd> <kbd>↓</kbd> go through the list, <kbd>shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd>. Everywhere:
     <kbd>PgUp</kbd> <kbd>PgDn</kbd> (×10), or the mouse wheel. They act on the view under the mouse.</td></tr>
+  <tr><td>Scroll by dragging</td><td>Left-drag up or down in a view (or a mosaic tile): 100 pixels is 30 mm of tissue,
+    the same in every view and every scan, whatever its slice spacing.</td></tr>
   <tr><td>Zoom</td><td><kbd>⌘</kbd> + wheel; <kbd>z</kbd> zooms in on the open finding, and again back to the whole scan. With <b>link zoom</b> on, all three views zoom together.</td></tr>
   <tr><td>Pan</td><td><kbd>shift</kbd> + drag.</td></tr>
   <tr><td>Enlarge a view</td><td><b>Double-click</b> it (the 3D view too); double-click again, or <kbd>esc</kbd>, to go back.</td></tr>
@@ -363,6 +388,7 @@ agreed with it. The worklist shows, per case, how many were rated low, agreed wi
   <tr><td>Outline only</td><td><kbd>o</kbd>, or <b>Outline</b> under Display (<b>Fill</b> to go back).</td></tr>
   <tr><td>3D</td><td>Drag to rotate. The bone slider under Display sets how much of the CT shows.</td></tr>
   <tr><td>Measure</td><td><kbd>c</kbd>, then drag (<a href="#measure">Measuring</a>).</td></tr>
+  <tr><td>Every finding side by side</td><td>The <a href="#mosaic">mosaic</a>: <b>Ax</b> / <b>Sag</b> / <b>Cor</b> beside the global threshold.</td></tr>
   <tr><td>Read a voxel</td><td>Hover: HU, which finding, and each model's probability.</td></tr>
 </table>
 
@@ -384,7 +410,8 @@ agreed with it. The worklist shows, per case, how many were rated low, agreed wi
     <li data-t="del" data-at="1385,580" data-label="Delete">Removes it.</li>
   </ol>
 </figure>
-<p>A ruler's ends and line can be dragged in any mode except painting. Rulers are saved with the case and come back when you reopen it.</p>
+<p>A ruler's ends and line can be dragged in any mode except painting. Rulers are saved with the case and come back when you reopen it.
+The <b>Rulers</b> list is folded away under the panel until you click its name (its count shows next to it).</p>
 
 <h2 id="saving">15 · Saving, undo and sign-in</h2>
 <ul>
@@ -409,8 +436,8 @@ agreed with it. The worklist shows, per case, how many were rated low, agreed wi
   <tr><td>"WebGPU not available"</td><td>Use current Chrome or Edge (or Safari 26). Make sure hardware acceleration is on in the browser settings.</td></tr>
   <tr><td>A case is slow to open</td><td>The first case you open downloads its CT (about 110 MB). It opens before the CT is all
     there: the middle slices come first, and a yellow <b>CT arriving</b> note counts the rest in (slices not in yet are black), so
-    you can start reading at once. While you work, the <b>next</b> case is downloaded and prepared in the background; the status
-    line (top right) ends with <b>next case ready</b> when it's done, and <b>Save &amp; next</b> then opens it in a couple of seconds.</td></tr>
+    you can start reading at once. While you work, the <b>next</b> case is downloaded and prepared in the background; the line
+    under <b>Save &amp; next</b> shows how far it is, and once it says <b>ready ✓</b> the next case opens in about a second.</td></tr>
   <tr><td>Keys do nothing</td><td>A text box has the cursor (the notes, or the smallest-listed box). Press <kbd>esc</kbd> or click on a view first.</td></tr>
   <tr><td>"Accept, reject or go Back first"</td><td>The open finding has changes (painting, a threshold move) and you switched
     tab, used ✓ / ✗ on another row, or clicked where a new finding would start. Decide it, or press <kbd>esc</kbd> to drop them. (Picking another finding from the list just drops them.)</td></tr>

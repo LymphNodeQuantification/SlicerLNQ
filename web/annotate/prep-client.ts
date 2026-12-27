@@ -196,7 +196,13 @@ export async function openCase(caseId: string, payloadBase: string, meta: Parame
   return { ctHalf: new Uint16Array(ct.data), ct: ct.info, sparse, fromCache: prepared.filter(Boolean).length };
 }
 
-export interface PrefetchState { caseId: string; done: boolean; skipped?: string; ms?: number; fromCache?: number; error?: string }
+export interface PrefetchState {
+  caseId: string; done: boolean; skipped?: string; ms?: number; fromCache?: number; error?: string;
+  /** Set once it has started: bytes to download (what is not cached yet), and how many are in. */
+  total?: number; bytes?: number;
+  /** Called as it goes (started, bytes, done). */
+  onChange?: () => void;
+}
 
 /** Prepare the next case in the background (one worker, low priority, streamed to the cache). */
 export async function prefetchCase(caseId: string, payloadBase: string, fetchMeta: () => Promise<Parameters<typeof caseItems>[4]>,
@@ -209,17 +215,28 @@ export async function prefetchCase(caseId: string, payloadBase: string, fetchMet
     if (est?.quota && est.usage != null && est.quota - est.usage < 1.2e9) { state.skipped = "not enough browser storage"; return; }
     const meta = await fetchMeta();
     const items = caseItems(location.origin, location.href, payloadBase, caseId, meta);
-    let fromCache = 0;
-    for (const it of items) {
-      if (await isPrepared(cache, it)) { fromCache++; continue; }
-      await runItemAuthed(it, false, true);
+    const todo: PrepItem[] = [];
+    for (const it of items) if (!(await isPrepared(cache, it))) todo.push(it);
+    state.fromCache = items.length - todo.length;
+    state.total = todo.reduce((s, it) => s + (it.size ?? 0), 0);
+    state.bytes = 0;
+    state.onChange?.();
+    let before = 0, lastNote = 0;
+    for (const it of todo) {
+      await runItemAuthed(it, false, true, (n) => {
+        state.bytes = before + n;
+        const now = performance.now();
+        if (now - lastNote > 500) { lastNote = now; state.onChange?.(); }
+      });
+      before += it.size ?? 0;
+      state.bytes = before;
     }
-    state.fromCache = fromCache;
   } catch (e) {
     state.error = (e as Error).message;
   } finally {
     state.done = true;
     state.ms = Math.round(performance.now() - t0);
+    state.onChange?.();
   }
 }
 

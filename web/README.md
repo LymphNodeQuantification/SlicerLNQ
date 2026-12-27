@@ -165,6 +165,23 @@ gzip NRRD -> 9.0 GB. Not a standard format, for speed; the NRRDs stay the source
 - **Fallbacks:** a server that ignores range requests gets the whole slab file; a payload without
   slabs uses the CT NRRD.
 
+**The steps, the mosaic, the next case (2026-12-27).**
+- The side panel numbers the six steps of a case (1: CT, 2–5 the models, 6: Finish) with **Next**
+  under them (at 6 it is Save & next case); Decisions sits beside Next and is not a step. The
+  editor opens under the list, in a space kept for it, so the list never moves; Rulers and Display
+  start folded.
+- **Mosaic** (Ax / Sag / Cor beside the GLOBAL threshold, and on the Decisions tab): one tile per
+  listed finding, in the list's order, each on its finding's peak, all at one field of view. The
+  tiles share one view (a second `SliceRenderer` whose pan and zoom are relative to each tile's
+  peak, plus a slice offset), so scrolling, zooming or panning any tile moves them all. It stays
+  while the global threshold is dragged; the tiles keep their places until the pointer is up.
+- Left-drag scrolls by distance, 0.3 mm of tissue per pixel, in the views and the tiles.
+- Opening a case runs the config, sign-in, meta, GPU start and the saved-work lookups in parallel,
+  uploads only the labels a restore set, and fills the 3D bones after the first frame: a case
+  prepared in the cache opens in about 1 s. The line under Save & next shows the next case's
+  preparation; the save shows its progress (the anatomies are saved in parallel), and a save with
+  nothing changed writes nothing.
+
 **Bits:** 0 axillary · 1 mediastinal · 2 abdominopelvic · 3 inguinal (accepted) · 4 a decided
 cluster held while it is edited · 5 the open cluster's extent · 6 rejected · 7 the current tab's
 unset clusters (display only).
@@ -182,6 +199,7 @@ unset clusters (display only).
     deno run -A --no-check web/test/annotate-review.ts http://localhost:8792 --case MED_LYMPH_047 --save
     deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save   # Esc, ants, outline, maximize, jump, rulers
     deno run -A --no-check web/test/annotate-keys.ts http://localhost:8792    # ↑/↓ list, ←/→ threshold, space; the open finding follows the threshold (never saves)
+    deno run -A --no-check web/test/annotate-mosaic.ts http://localhost:8792  # numbered steps, Next, the editor's place, the mosaic, drag scroll in mm (never saves)
     # the CT arriving slab by slab: a dev server holding each range response 150 ms (and one ignoring ranges)
     deno run -A --config web/deno.json web/serve.ts --port 8797 --db lnq-dev --range-delay-ms 150
     deno run -A --no-check web/test/annotate-slabs.ts http://localhost:8797

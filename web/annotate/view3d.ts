@@ -39,8 +39,10 @@ export class View3D {
   boneHu = DEFAULT_BONE_HU;
   model = -1;
 
+  /** ctLater: start with no bones (air) and leave the CT to updateCt (the caller fills it after
+   *  the first frame, or as a CT arrives slab by slab), so the slices show sooner. */
   constructor(private gpu: Gpu, private srgb: GPUTextureFormat, private canvas: HTMLCanvasElement, private st: CaseState,
-    ctHalf: Uint16Array, private onChange: () => void) {
+    ctHalf: Uint16Array, private onChange: () => void, ctLater = false) {
     const dev = gpu.device;
     this.ctx = canvas.getContext("webgpu") as GPUCanvasContext;
     this.ctx.configure({ device: dev, format: navigator.gpu.getPreferredCanvasFormat(), viewFormats: [srgb], alphaMode: "opaque" });
@@ -53,7 +55,7 @@ export class View3D {
     }
     this.ctCrop = cropOf([0, 0, 0], st.dims.map((d) => d - 1) as Vec3i, 24e6);
     const { dims, stride } = this.ctCrop;
-    const bytes = this.ctBytes(ctHalf, 0, dims[2]);
+    const bytes = ctLater ? new Uint8Array(dims[0] * dims[1] * dims[2]) : this.ctBytes(ctHalf, 0, dims[2]);
     const sp = st.spacing.map((v) => v * stride) as Vec3;
     this.ct = new ImageField(dev, bytes, dims as Vec3, sp, this.boneLut(), {
       clim: [0, 255], ijkToRAS: subMatrix(st, this.ctCrop), opacityUnitDistance: Math.min(...sp), shade: [0.25, 0.8, 0.25, 20],

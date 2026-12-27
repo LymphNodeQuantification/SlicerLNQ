@@ -196,7 +196,7 @@ if (want("case")) {
     sagittal: "document.getElementById('cell-sagittal')", view3d: "document.getElementById('cell-3d')",
     slicelabel: "document.getElementById('l-axial')", probe: "document.getElementById('p-axial')",
     tabs: "document.getElementById('tabs')", cttab: "document.querySelector('#tabs button.cur')",
-    pane: "document.getElementById('pane-ct')", start: "document.getElementById('b-start')",
+    pane: "document.getElementById('pane-ct')", start: "document.getElementById('b-next')",
     footer: "document.querySelector('footer')",
   });
 }
@@ -215,7 +215,7 @@ if (want("tab")) {
     list: "document.getElementById('clist')", row: "document.querySelector('#c-body tr')",
     chip: "document.querySelector('#c-body tr td:nth-child(2)')", big: "document.querySelector('#c-body tr td.flag')",
     acc: "document.querySelector('#c-body tr button[data-acc]')", rej: "document.querySelector('#c-body tr button[data-rej]')",
-    rest: "document.getElementById('b-accept-rest')", complete: "document.getElementById('b-complete')", next: "document.getElementById('b-next-tab')",
+    rest: "document.getElementById('b-accept-rest')", complete: "document.getElementById('b-complete')", next: "document.getElementById('b-next')",
     outline: `[${nx}, ${ny}]`, view3d: "document.getElementById('cell-3d')", title: "document.getElementById('m-title')",
   });
 }
@@ -252,7 +252,7 @@ if (want("decided")) {
   await key("Escape"); await sleep(300);
   await ev(`(() => { const r = __lnqa.rows().find((x) => x.status === "unset"); return __lnqa.quickDecide(r.key, "accepted"); })()`); await sleep(500);
   await ev("document.getElementById('clist').scrollTop = 0, 1");
-  const a = await ev("(() => { const t = document.getElementById('tabs').getBoundingClientRect(), l = document.getElementById('b-next-tab').getBoundingClientRect(); return [t.left, t.top, t.width, l.bottom - t.top]; })()");
+  const a = await ev("(() => { const t = document.getElementById('tabs').getBoundingClientRect(), l = document.getElementById('b-next').getBoundingClientRect(); return [t.left, t.top, t.width, l.bottom - t.top]; })()");
   await shot("decided", {
     tabs: "document.getElementById('tabs')", tabcount: "document.querySelector('#tabs button.cur .tc')",
     acc: "[...document.querySelectorAll('#c-body tr')].find((r) => r.querySelector('.st-acc'))",
@@ -311,6 +311,7 @@ if (want("ruler")) {
   for (let i = 1; i <= 10; i++) await mouse("mouseMoved", ax + (bx - ax) * i / 10, ay + (by - ay) * i / 10, { button: "left", buttons: 1 });
   await mouse("mouseReleased", bx, by, { button: "left", clickCount: 1 }); await sleep(300);
   await key("c"); await sleep(300);
+  await ev("document.getElementById('sec-rulers').open = true, 1"); await sleep(200);   // folded by default
   await ev("document.querySelector('#ruler-body button[data-ren]').click(), 1"); await sleep(200);
   await send("Input.insertText", { text: "short axis" });
   await key("Enter"); await sleep(300);
@@ -391,6 +392,7 @@ if (want("finish")) {
   await ev(`__lnqa.setTab(${ING}), 1`); await sleep(300);
   await ev("document.getElementById('b-complete').click(), 1"); await sleep(300);
   await ev(`__lnqa.setTab("finish"), 1`); await sleep(500);
+  await ev("document.getElementById('sec-display').open = true, 1");          // folded by default
   await ev(`document.getElementById('notes').value = 'L inguinal node: soft-tissue window helps', 1`);
   await sleep(400);
   const a = await ev(`(() => { const s = document.getElementById('tabs').getBoundingClientRect(), e = ${sec("save")}.getBoundingClientRect(); return [s.left, s.top, s.width, e.bottom - s.top]; })()`);

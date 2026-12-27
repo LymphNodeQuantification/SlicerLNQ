@@ -48,7 +48,8 @@ const key = async (k: string, shift = false) => {
   await sleep(250);
 };
 const clickRow = async (rowKey: string) => {
-  const [x, y] = await ev(`(() => { const r = document.querySelector('#c-body tr[data-key="${rowKey}"] td:nth-child(3)').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  // the row may be below the list's visible part: into view first (as a reader would scroll to it)
+  const [x, y] = await ev(`(() => { const td = document.querySelector('#c-body tr[data-key="${rowKey}"] td:nth-child(3)'); td.scrollIntoView({ block: "nearest" }); const r = td.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
     await send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1 });
   }

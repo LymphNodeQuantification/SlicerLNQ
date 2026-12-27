@@ -73,13 +73,13 @@
 
   <div class="cols">
     <div>
-      <h2>The tabs</h2>
+      <h2>The six steps</h2>
       <ul class="tight">
-        <li><b>CT</b>: read the scan, no overlays.</li>
-        <li><b>A tab per model</b>: its threshold, its findings outlined, the list. Decided/total on the tab.</li>
-        <li><b>Decisions</b>: all decisions in order, with confidence and time.</li>
-        <li><b>Finish</b>: per group accepted · rejected · unset; mark complete.</li>
-        <li>Below: <b>Rulers</b> (<kbd>c</kbd>), <b>Display</b>, <b>Case</b> (notes, Save, Save &amp; next).</li>
+        <li><b>1: CT</b>: read the scan, no overlays. <b>Next</b> (under the steps) goes on.</li>
+        <li><b>2–5, one per model</b>: its <b>global</b> threshold, its findings outlined, the list, the editor under it. Decided/total on the step.</li>
+        <li><b>6: Finish</b>: per group accepted · rejected · unset; mark complete; Next = Save &amp; next case.</li>
+        <li><b>Decisions</b> (beside Next): all decisions in order, with confidence and time.</li>
+        <li>Below: <b>Rulers</b>, <b>Display</b> (folded: click to open), <b>Case</b> (notes, Save, Save &amp; next).</li>
       </ul>
     </div>
     <div>
@@ -105,13 +105,14 @@
 <section class="page">
   <h2 style="margin-top:0">One case, start to finish</h2>
   <ol class="steps">
-    <li><b>Read the CT</b> on the CT tab: <kbd>↑</kbd><kbd>↓</kbd> or the wheel. Then <kbd>]</kbd> (or <b>Start</b>) for the first model.</li>
-    <li><b>Set the threshold</b> so the smallest findings listed still look like plausible nodes: click the first row, <kbd>↓</kbd><kbd>↑</kbd> through the list, <kbd>←</kbd><kbd>→</kbd> to move it.</li>
+    <li><b>Read the CT</b> (step 1): <kbd>↑</kbd><kbd>↓</kbd>, the wheel or a left-drag. Then <b>Next</b> or <kbd>]</kbd> for step 2.</li>
+    <li><b>Set the global threshold</b> so the smallest findings listed still look like plausible nodes: click the first row, <kbd>↓</kbd><kbd>↑</kbd> through the list, <kbd>←</kbd><kbd>→</kbd> to move it.
+      Or <b>Ax</b>/<b>Sag</b>/<b>Cor</b> for the <b>mosaic</b> (every finding side by side) and drag it there.</li>
     <li><b>Decide each finding</b>: <kbd>n</kbd> opens the next unset one. Node of this group → <kbd>⏎</kbd>. Not a node → <kbd>r</kbd>.
       Another group → <kbd>1</kbd>–<kbd>4</kbd>. Unsure? <kbd>⇧1</kbd>–<kbd>5</kbd> first. Next opens by itself.</li>
     <li><b>Badly off?</b> Fix the extent first: the local threshold, or paint <kbd>b</kbd> / erase <kbd>e</kbd>. Then decide.</li>
     <li><b>Missed node?</b> Click it: a finding grows from the model's probability there (none: <kbd>b</kbd> paints one).</li>
-    <li><b>Mark complete</b> when the tab has nothing unset (<b>Accept the rest</b> if the remainder are fine). <kbd>]</kbd> next model.</li>
+    <li><b>Mark complete</b> when the step has nothing unset (<b>Accept the rest</b> if the remainder are fine; <kbd>u</kbd> undoes). <b>Next</b>.</li>
     <li><b>Save &amp; next.</b> Or <b>Save</b> (<kbd>s</kbd>) and come back later: every decision reloads.</li>
   </ol>
 
@@ -120,12 +121,14 @@
       <tr class="grp"><td colspan="2">Move around</td></tr>
       <tr><td><kbd>↑</kbd><kbd>↓</kbd> <kbd>PgUp</kbd><kbd>PgDn</kbd></td><td>slice (×10), in the view under the mouse; with a list on screen, <kbd>⇧↑</kbd><kbd>⇧↓</kbd></td></tr>
       <tr><td>wheel · <kbd>⌘</kbd>+wheel</td><td>step slices · zoom</td></tr>
+      <tr><td>left-drag ↕</td><td>scroll: 100 px = 30 mm of tissue, in every view</td></tr>
       <tr><td><kbd>shift</kbd> + drag</td><td>pan</td></tr>
       <tr><td><kbd>z</kbd></td><td>zoom to the open finding / whole scan</td></tr>
       <tr><td><kbd>space</kbd></td><td>hide / show all overlays</td></tr>
       <tr><td>double-click</td><td>enlarge a view (3D too) / back</td></tr>
       <tr><td><kbd>shift</kbd> + move</td><td>other views jump there (no button; over 3D too)</td></tr>
-      <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>previous / next tab</td></tr>
+      <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>previous / next step</td></tr>
+      <tr><td>Ax · Sag · Cor</td><td>mosaic of the list: click a tile opens it, double-click opens it in the views, <kbd>esc</kbd> back; scroll / zoom / pan move every tile</td></tr>
       <tr class="grp"><td colspan="2">Measure</td></tr>
       <tr><td><kbd>c</kbd></td><td>ruler: drag across a node (<kbd>c</kbd>/<kbd>esc</kbd> stops)</td></tr>
       <tr><td>drag end · <kbd>Delete</kbd></td><td>adjust a ruler · delete the one under the mouse</td></tr>

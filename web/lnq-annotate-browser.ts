@@ -10,6 +10,9 @@
  *      its local threshold and paint / erase set its extent, then Accept, Reject (a false
  *      positive) or accept as another class (1-4). Nothing is in the label until accepted.
  *   3. Finish   every anatomy with nothing unset can be marked complete.
+ *   The six steps (CT, the four models, Finish) are numbered in the side panel, with Next under
+ *   them. A mosaic (Ax / Sag / Cor beside the global threshold) shows every listed finding side by
+ *   side while the threshold is dragged (Steve, 2026-12-27).
  *
  * Kept from v1: the three linked slice views, marching ants, shift+move jump, double-click
  * maximize, rulers, Esc one level at a time, worker case preparation + next-case prefetch, and
@@ -40,6 +43,10 @@ const NORMAL_AXIS: Record<Orientation, 0 | 1 | 2> = { sagittal: 0, coronal: 1, a
 const TICKS = 1000;
 const SLIDER_LO_P = 1e-6;
 const LARGE_ML = 50;                  // a cluster this big gets a badge (it may be real: a bulky conglomerate)
+/** Left-drag scrolling, in mm of tissue per CSS pixel: the same hand movement crosses the same
+ *  anatomy in every view and every scan, whatever its slice spacing or field of view (about twice
+ *  the old 7 px per slice on a typical 1 mm scan; Steve, 2026-12-27). */
+const SCROLL_MM_PER_PX = 0.3;
 const $ = (id: string) => document.getElementById(id)!;
 const status = (m: string, err = false) => { const e = $("status"); e.textContent = m; e.style.color = err ? "#ff6b74" : "#9fb3d0"; };
 let toastTimer = 0;
@@ -110,9 +117,16 @@ async function main() {
   let tMark = performance.now();
   const mark = (k: string) => { const now = performance.now(); loadTiming[k] = Math.round(now - tMark); tMark = now; };
   const q = new URLSearchParams(location.search);
-  const cfg = await (await authFetch("config.json", { cache: "no-store" })).json() as AnnotateConfig;
+  // started together: the config, who is signed in, and the GPU (each a round trip or more)
+  const cfgP = authFetch("config.json", { cache: "no-store" }).then((r) => r.json() as Promise<AnnotateConfig>);
+  const meP = whoAmI();
+  const gpuP = "gpu" in navigator ? initDevice() : null;
+  gpuP?.catch(() => {});                       // awaited below; a failure is reported there
+  const cfg = await cfgP;
+  const metaP = authFetch(`${cfg.payloadBase}/${q.get("case") ?? cfg.cases[0]}/meta.json`, { cache: "no-store" }).then((r) => r.json() as Promise<Meta>);
+  metaP.catch(() => {});
   // who saves is the signed-in user (production: lnq-auth; dev server: its fixed dev user)
-  const me = await whoAmI();
+  const me = await meP;
   cfg.user = me.user;
   // a reader with projects of their own saves there (?round=main: the main round, view only)
   const canWrite = applyReader(cfg, me.user, me.canWrite, q);
@@ -126,13 +140,35 @@ async function main() {
   showWho(me, canWrite);
   $("case-label").textContent = caseId;
   document.title = `LNQ Annotate · ${caseId}`;
-  if (!("gpu" in navigator)) { status("WebGPU not available — needs Chrome/Edge 113+ or Safari 18+.", true); return; }
+  if (!gpuP) { status("WebGPU not available — needs Chrome/Edge 113+ or Safari 18+.", true); return; }
 
   // ── load ─────────────────────────────────────────────────────────────────────
   const t0 = performance.now();
   mark("config+auth");
   status("loading case…");
-  const meta = await (await authFetch(`${base}/meta.json`, { cache: "no-store" })).json() as Meta;
+  const meta = await metaP;
+  const models = [...meta.models].sort((a, b) => a.bit - b.bit);
+  // previously saved review (v2 only: the earlier tool's saves are left alone and not loaded):
+  // every anatomy's head, and the newest one's decisions, fetched while the case is prepared
+  const savedP = (async () => {
+    const heads: (Record<string, unknown> | null)[] = [null, null, null, null];
+    await Promise.all(models.map(async (md) => {
+      const proj = cfg.projects[md.anatomy];
+      if (proj) heads[md.bit] = await headAnnotation(proj.project_id, caseId).catch(() => null);
+    }));
+    const isV2 = (h: Record<string, unknown> | null) => !!h && (h.review as { schema?: number } | undefined)?.schema === 2;
+    // every save writes the WHOLE case's decisions into each anatomy it saves: the newest is authoritative
+    const latest = heads.filter(isV2).sort((a, b) => String(b!.created_at).localeCompare(String(a!.created_at)))[0] ?? null;
+    let doc: ReviewDoc | null = null, error = "";
+    const ref = latest?.review_ref as { blob_id: string; attachment: string } | null | undefined;
+    if (ref?.blob_id) {
+      const r = await authFetch(`couch/${encodeURIComponent(ref.blob_id)}/${encodeURIComponent(ref.attachment)}`);
+      if (r.ok) doc = await r.json() as ReviewDoc;
+      else error = `could not read the saved decisions (HTTP ${r.status})`;
+    }
+    return { heads, isV2, latest, doc, error };
+  })();
+  savedP.catch(() => {});
   // The CT and the four models' probability codes, converted to what the viewer uses: read from
   // the browser's cache when already prepared (the previous case prepares this one in the
   // background), else downloaded and converted in parallel workers (annotate/prep-client.ts).
@@ -141,42 +177,25 @@ async function main() {
   // a CT stored as slabs arrives while the case is already open: each slab shows as it comes in
   const prog = prep.progressive ?? null;
   let ctDoneMsg = "";                  // the status once a CT that arrived slab by slab is complete
-  const models = [...meta.models].sort((a, b) => a.bit - b.bit);
   const n = meta.grid.dims[0] * meta.grid.dims[1] * meta.grid.dims[2];
   // nothing is accepted until the annotator says so: the label volume starts empty
   const st = new CaseState(meta, new Uint8Array(n), prep.sparse);
   const rv = new Review(st, cfg.user);
   mark("case-state");
 
-  // previously saved review (v2 only: the earlier tool's saves are left alone and not loaded)
   const complete = [false, false, false, false];
-  const heads: (Record<string, unknown> | null)[] = [null, null, null, null];
   status("checking Chronicle for saved work…");
-  for (const md of models) {
-    const proj = cfg.projects[md.anatomy];
-    if (!proj) continue;
-    heads[md.bit] = await headAnnotation(proj.project_id, caseId).catch(() => null);
-  }
-  const isV2 = (h: Record<string, unknown> | null) => !!h && (h.review as { schema?: number } | undefined)?.schema === 2;
+  const { heads, isV2, latest, doc: savedDoc, error: savedError } = await savedP;
   for (const md of models) if (isV2(heads[md.bit])) complete[md.bit] = !!heads[md.bit]!.complete;
   const oldSaves = heads.filter((h) => h && !isV2(h)).length;
-  // every save writes the WHOLE case's decisions into each anatomy it saves: the newest is authoritative
-  const latest = heads.filter(isV2).sort((a, b) => String(b!.created_at).localeCompare(String(a!.created_at)))[0] ?? null;
-  if (latest) {
-    const ref = latest.review_ref as { blob_id: string; attachment: string } | null;
-    if (ref?.blob_id) {
-      const r = await authFetch(`couch/${encodeURIComponent(ref.blob_id)}/${encodeURIComponent(ref.attachment)}`);
-      if (r.ok) rv.restore(await r.json() as ReviewDoc);
-      else status(`could not read the saved decisions (HTTP ${r.status})`, true);
-    }
-    if (latest.notes) ($("notes") as HTMLTextAreaElement).value = String(latest.notes);
-  }
+  if (savedDoc) rv.restore(savedDoc);
+  if (savedError) status(savedError, true);
+  if (latest?.notes) ($("notes") as HTMLTextAreaElement).value = String(latest.notes);
   const isVec3 = (p: unknown): p is Vec3 => Array.isArray(p) && p.length === 3 && p.every((x) => Number.isFinite(x));
   const savedRulers: Ruler[] = ((latest?.rulers as unknown[] | undefined) ?? [])
     .filter((r): r is Ruler => !!r && typeof r === "object" && isVec3((r as Ruler).p1) && isVec3((r as Ruler).p2) && ORIENTS.includes((r as Ruler).plane))
     .map((r) => ({ n: +r.n || 0, name: String(r.name ?? "").slice(0, 60), p1: [...r.p1] as Vec3, p2: [...r.p2] as Vec3, plane: r.plane,
       created_at: String(r.created_at ?? ""), created_by: String(r.created_by ?? "") }));
-  st.changedBoxes.length = 0;
   st.dirty.clear();
   st.log("open", { case: caseId, app_version: APP_VERSION, resumed: !!latest, old_saves_ignored: oldSaves,
     user: cfg.user, review_of: cfg.reviewOf ?? null, saved_by: latest?.created_by ?? null });
@@ -185,7 +204,7 @@ async function main() {
   if (prep.ct.dims.join() !== st.dims.join()) { status(`CT dims ${prep.ct.dims} != payload ${st.dims}`, true); return; }
 
   status("uploading to GPU…");
-  const gpu = await initDevice();
+  const gpu = await gpuP;
   const dev = gpu.device;
   mark("gpu-init");
   const preferred = navigator.gpu.getPreferredCanvasFormat();
@@ -193,7 +212,9 @@ async function main() {
   const ctHalf = prep.ctHalf;                      // kept for the data probe's HU readout and the 3D view
   const ctTex = createCtTextureFromHalf(dev, ctHalf, st.dims);
   mark("gpu-ct");
-  const labels = new LabelTexture(dev, st);
+  // a new texture is all zeros, as the label volume starts: only what the restore set is uploaded
+  // (st.changedBoxes, on the first frame)
+  const labels = new LabelTexture(dev, st, false);
   mark("gpu-labels");
   const ijkToRAS = meta.grid.ijkToRAS;
   const p2t = patientToTextureFromIjkToRAS(ijkToRAS, st.dims as Vec3);
@@ -207,6 +228,20 @@ async function main() {
   slice.setOutlineOpacity(1.0);
   slice.setOutlineWidth(2);
   slice.setWindowLevel(350, 40);
+  // the mosaic's renderer: the same volumes; its pan and zoom are the tiles' SHARED view, relative
+  // to each tile's finding (see withTile)
+  const ms = new SliceRenderer(gpu, srgb);
+  ms.setVolume(p2t, rasLo, rasHi);
+  ms.setTextures(ctTex);
+  ms.setLabelOverlay(labels.tex, labels.palette, 1);
+  ms.setOverlayOpacity(0.35);
+  ms.setOutlineOpacity(1.0);
+  ms.setOutlineWidth(2);
+  ms.setWindowLevel(350, 40);
+  /** The mosaic's orientation (null: the views), its slice (voxels from each finding's peak along
+   *  the normal), and its field of view in mm (kept when it is closed and reopened). */
+  let mosaic: Orientation | null = null;
+  let mosK = 0, mosFovMm = 0;
 
   // ── canvases ─────────────────────────────────────────────────────────────────
   const cv: Record<string, HTMLCanvasElement> = {}, ov: Record<string, HTMLCanvasElement> = {};
@@ -268,7 +303,7 @@ async function main() {
   /** Slice views laid out (a maximized view hides the other two; they have no size meanwhile). */
   const laidOut = () => ORIENTS.filter((o) => !maxView || o === maxView);
   /** Slice views to render: the laid-out ones, unless the 3D view covers them all. */
-  const shown = (o: Orientation) => !max3d && (!maxView || o === maxView);
+  const shown = (o: Orientation) => !mosaic && !max3d && (!maxView || o === maxView);
   const vsKey = (o: Orientation) => JSON.stringify(slice.getViewState()[o]);
   const lastVS: Record<string, string> = {};
   const rememberVS = () => { for (const o of ORIENTS) lastVS[o] = vsKey(o); };
@@ -406,37 +441,41 @@ async function main() {
 
   // ── outlines on a slice: the unset clusters (CAND), and the extent being edited (ants) ──────
   type Loops = { key: unknown; k: number; a: number; a1: number; a2: number; lo1: number; lo2: number; loops: number[][] };
-  /** Loops of `bit` on view o's slice over a box (cached until the key or the slice changes). */
-  const loopsOf = (o: Orientation, cache: Partial<Record<Orientation, Loops | null>>, key: unknown, box: { lo: Vec3i; hi: Vec3i } | null, bit: number): Loops | null => {
-    if (!box) return null;
-    const a = NORMAL_AXIS[o], k = sliceIndex(o);
-    const c = cache[o];
-    if (c && c.key === key && c.k === k) return c;
-    const { lo, hi } = box;
+  /** Loops of the voxels whose label passes `test`, on slice k across axis a, over a box. */
+  const loopsIn = (a: 0 | 1 | 2, k: number, lo: ArrayLike<number>, hi: ArrayLike<number>, test: (v: number) => boolean, key: unknown = null): Loops => {
     const a1 = ((a + 1) % 3) as 0 | 1 | 2, a2 = ((a + 2) % 3) as 0 | 1 | 2;
     let loops: number[][] = [];
-    if (k >= lo[a] && k <= hi[a]) {
+    if (k >= lo[a] && k <= hi[a] && hi[a1] >= lo[a1] && hi[a2] >= lo[a2]) {
       const w = hi[a1] - lo[a1] + 1, h = hi[a2] - lo[a2] + 1;
       const stride = [1, st.dims[0], st.dims[0] * st.dims[1]];
       const base = k * stride[a] + lo[a1] * stride[a1] + lo[a2] * stride[a2];
       const mask = new Uint8Array(w * h);
       for (let y = 0; y < h; y++) {
         const row = base + y * stride[a2];
-        for (let x = 0; x < w; x++) if (st.seg[row + x * stride[a1]] & bit) mask[y * w + x] = 1;
+        for (let x = 0; x < w; x++) if (test(st.seg[row + x * stride[a1]])) mask[y * w + x] = 1;
       }
       loops = maskLoops(mask, w, h);
     }
-    const res: Loops = { key, k, a, a1, a2, lo1: lo[a1], lo2: lo[a2], loops };
+    return { key, k, a, a1, a2, lo1: lo[a1], lo2: lo[a2], loops };
+  };
+  /** Loops of `bit` on view o's slice over a box (cached until the key or the slice changes). */
+  const loopsOf = (o: Orientation, cache: Partial<Record<Orientation, Loops | null>>, key: unknown, box: { lo: Vec3i; hi: Vec3i } | null, bit: number): Loops | null => {
+    if (!box) return null;
+    const a = NORMAL_AXIS[o], k = sliceIndex(o);
+    const c = cache[o];
+    if (c && c.key === key && c.k === k) return c;
+    const res = loopsIn(a, k, box.lo, box.hi, (v) => (v & bit) !== 0, key);
     cache[o] = res;
     return res;
   };
-  const pathOf = (o: Orientation, c: Loops, W: number, H: number) => {
+  const pathOf = (o: Orientation, c: Loops, W: number, H: number) =>
+    pathWith(c, (p) => { const q = slice.rasToView(o, off[o], p, W / H); return [q.u * W, q.v * H]; });
+  const pathWith = (c: Loops, toScreen: (ras: Vec3) => number[]) => {
     // the slice plane maps voxel-corner coordinates to the screen affinely: three points give it
     const at = (px: number, py: number) => {
       const p = [0, 0, 0];
       p[c.a] = c.k; p[c.a1] = c.lo1 + px - 0.5; p[c.a2] = c.lo2 + py - 0.5;
-      const q = slice.rasToView(o, off[o], ijkToRas(p), W / H);
-      return [q.u * W, q.v * H];
+      return toScreen(ijkToRas(p));
     };
     const O = at(0, 0), X = at(1, 0), Y = at(0, 1);
     const ex = [X[0] - O[0], X[1] - O[1]], ey = [Y[0] - O[0], Y[1] - O[1]];
@@ -513,6 +552,7 @@ async function main() {
   const tickAnts = () => {
     if (!edit || overlaysHidden || document.hidden) { clearInterval(antsTimer); antsTimer = 0; return; }
     antsPhase = (antsPhase + 1) % 10;
+    if (mosaic) { const t = tiles.get(edit.c.key); if (t) drawTile(t, false); return; }
     for (const o of ORIENTS) if (shown(o)) drawOverlay(o);
   };
 
@@ -630,6 +670,7 @@ async function main() {
     if (rafPending) return;
     rafPending = requestAnimationFrame(() => {
       rafPending = 0; syncGpu();
+      if (mosaic) { renderMosaic(); return; }          // it covers the views: they wait
       if (fill3dPending) { fill3dPending = false; fill3dNow(); }
       for (const o of ORIENTS) if (shown(o)) drawSlice(o);
       view3d.render();
@@ -638,7 +679,12 @@ async function main() {
 
   // ── 3D: bones + the current model's clusters ─────────────────────────────────
   const c3 = $("c3d") as HTMLCanvasElement;
-  const view3d = new View3D(gpu, srgb, c3, st, ctHalf, () => drawAll());
+  // the bones fill in after the first frame (or slab by slab as the CT arrives)
+  const view3d = new View3D(gpu, srgb, c3, st, ctHalf, () => drawAll(), true);
+  if (!prog) {
+    const nz = st.dims[2], step = Math.ceil(nz / 4);
+    for (let z = 0; z < nz; z += step) setTimeout(() => { view3d.updateCt(ctHalf, z, Math.min(nz, z + step)); drawAll(); }, 50 + z / step * 30);
+  }
   mark("3d");
   if (prog) {
     const [dx, dy] = st.dims, sv = dx * dy, K = prog.loaded.length;
@@ -652,6 +698,7 @@ async function main() {
       drawAll();
     });
     prog.done.then(() => {
+      showNext();
       const s = (performance.now() - t0) / 1000;
       loadTiming["ct-complete"] = Math.round(s * 1000);
       st.log("ct-complete", { ms: loadTiming["ct-complete"], first_slab_ms: loadTiming["ct-first-slab"] ?? null, slabs: K });
@@ -736,8 +783,13 @@ async function main() {
   };
   ($("bone") as HTMLInputElement).onchange = (e) => { st.log("bone-hu", { hu: +(e.target as HTMLInputElement).value }); (e.target as HTMLElement).blur(); };
 
-  // ── tabs ─────────────────────────────────────────────────────────────────────
-  const tabOrder: Tab[] = ["ct", ...modelTabs, "decisions", "finish"];
+  // ── the steps: CT, the four models, Finish, numbered, in order; Decisions beside them ───────
+  const steps: Tab[] = ["ct", ...modelTabs, "finish"];
+  /** A step's number (1-6); 0 for the Decisions tab, which is not a step. */
+  const stepNo = (t: Tab) => steps.indexOf(t) + 1;
+  const stepLabel = (t: Tab) => `${stepNo(t)}: ${tabName(t)}`;
+  /** The step after this one (from the Decisions tab: Finish). */
+  const nextStep = (): Tab | null => tab === "decisions" ? "finish" : steps[steps.indexOf(tab) + 1] ?? null;
   const tabName = (t: Tab) => {
     if (t === "ct") return "CT";
     if (t === "finish") return "Finish";
@@ -748,31 +800,37 @@ async function main() {
   const renderTabs = () => {
     const nav = $("tabs");
     nav.innerHTML = "";
-    let meta: HTMLElement | null = null;
-    for (const t of tabOrder) {
+    for (const t of steps) {
       const b = document.createElement("button");
       b.classList.toggle("cur", t === tab);
-      let count = "";
+      const no = `<span class="no">${stepNo(t)}:</span>`;
       if (typeof t === "number") {
         const pg = rv.progress(t);
         if (complete[t] && pg.unset > 0) { complete[t] = false; st.dirty.add(t); }
-        count = pg.total ? `${pg.decided}/${pg.total}${complete[t] ? " ✓" : ""}` : complete[t] ? "none ✓" : "none";
+        const count = pg.total ? `${pg.decided}/${pg.total}${complete[t] ? " ✓" : ""}` : complete[t] ? "none ✓" : "none";
         b.classList.toggle("done", pg.unset === 0);
-        b.innerHTML = `<span class="tn"><span class="sw" style="background:${hex(anatColor(t))}"></span> ${tabName(t)}</span><span class="tc">${count}</span>`;
-        b.title = `${anatName(t)}: ${pg.decided} decided, ${pg.unset} unset`;
-      } else if (t === "decisions") {
-        const rows = dRows(), left = cfg.reviewOf ? rows.filter((c) => !checkedByMe(c)).length : 0;
-        b.innerHTML = `<span class="tn">Decisions</span><span class="tc">${cfg.reviewOf ? (rows.length ? `${left} to check` : "none") : rv.decided.length || ""}</span>`;
-        b.title = cfg.reviewOf ? `${cfg.reviewOf}'s decisions: ${rows.length} pass the filter, ${left} not checked yet` : "every decision, in the order made";
+        b.style.borderLeftColor = hex(anatColor(t));
+        b.innerHTML = `<span class="tn">${no} ${tabName(t)}</span><span class="tc">${count}</span>`;
+        b.title = `step ${stepNo(t)}, ${anatName(t)}: ${pg.decided} decided, ${pg.unset} unset`;
       } else {
-        b.innerHTML = `<span class="tn">${t === "ct" ? "1 · CT" : "Finish"}</span><span class="tc">${t === "ct" ? "read the scan" : modelTabs.every((x) => complete[x]) ? "complete ✓" : ""}</span>`;
+        const all = modelTabs.every((x) => complete[x]);
+        b.classList.toggle("done", t === "finish" && all);
+        b.innerHTML = `<span class="tn">${no} ${tabName(t)}</span><span class="tc">${t === "ct" ? "read the scan" : all ? "complete ✓" : "save, next case"}</span>`;
+        b.title = t === "ct" ? "step 1: read the scan, with no overlays" : "step 6: mark the case complete, save, and go on to the next case";
       }
       b.onclick = () => { b.blur(); setTab(t); };
-      if (t === "decisions" || t === "finish") {
-        if (!meta) { meta = document.createElement("div"); meta.className = "meta"; nav.appendChild(meta); }
-        meta.appendChild(b);
-      } else nav.appendChild(b);
+      nav.appendChild(b);
     }
+    // Next, under the steps (from Finish: save, and the next case)
+    const nb = $("b-next") as HTMLButtonElement, ns = nextStep();
+    if (ns !== null) { nb.textContent = `Next ▸ ${stepLabel(ns)}`; nb.title = `]: step ${stepNo(ns)}, ${tabName(ns)}`; }
+    else if (canWrite) { nb.textContent = "Save & next case ▸"; nb.title = "save this case, then open the next one"; }
+    else { nb.textContent = "Next case ▸"; nb.title = "view only: open the next case (nothing is saved)"; }
+    // the Decisions tab: not a step
+    const rows = dRows(), left = cfg.reviewOf ? rows.filter((c) => !checkedByMe(c)).length : 0;
+    $("b-decisions").classList.toggle("cur", tab === "decisions");
+    $("dec-n").textContent = cfg.reviewOf ? (rows.length ? `${left} to check` : "none") : String(rv.decided.length || "");
+    $("b-decisions").title = cfg.reviewOf ? `${cfg.reviewOf}'s decisions: ${rows.length} pass the filter, ${left} not checked yet` : "every decision, in the order made";
     const tot = modelTabs.map((t) => rv.progress(t)).reduce((a, p) => ({ d: a.d + p.decided, u: a.u + p.unset }), { d: 0, u: 0 });
     $("progress").textContent = `${tot.d} decided · ${tot.u} unset`;
   };
@@ -790,9 +848,12 @@ async function main() {
     labels.writePalette();
     const pane = tab === "ct" ? "pane-ct" : tab === "finish" ? "pane-finish" : tab === "decisions" ? "pane-decisions" : "pane-model";
     for (const id of ["pane-ct", "pane-model", "pane-decisions", "pane-finish"]) $(id).classList.toggle("cur", id === pane);
-    // one editor, shown in the tab it is used from
+    // one editor, shown in the tab it is used from, under the list
     const slot = $(tab === "decisions" ? "d-edit-slot" : "m-edit-slot");
     if ($("edit-box").parentElement !== slot) slot.appendChild($("edit-box"));
+    // the mosaic is of a list: a model's findings or the decisions; the other steps have none
+    if (mosaic && typeof tab !== "number" && tab !== "decisions") setMosaic(null);
+    else if (mosaic) { mosK = 0; ms.setViewState({ [mosaic]: { panU: 0, panV: 0, zoom: ms.getViewState()[mosaic].zoom } }); }
     refreshCand();
     setModel3d();
     if (typeof tab === "number") thrSlider.value = String(codeToSlider(rv.thr[st.slotOf(tab)], TICKS, SLIDER_LO_P));
@@ -819,8 +880,6 @@ async function main() {
     const u = rv.unset(m), t = rv.tab(bit);
     $("thr-n").textContent = `${u.list.length} unset · ${t.decided.length} decided` + (u.hidden ? ` · ${u.hidden} smaller not listed` : "");
     ($("floor") as HTMLInputElement).value = String(rv.floorMl);
-    const nextT = tabOrder[tabOrder.indexOf(tab) + 1];
-    $("b-next-tab").textContent = `Next: ${tabName(nextT)} ▸`;
     ($("b-accept-rest") as HTMLButtonElement).disabled = !u.list.length;
     $("b-accept-rest").textContent = u.list.length ? `Accept the rest (${u.list.length})` : "Accept the rest";
     const cb = $("b-complete") as HTMLButtonElement;
@@ -996,7 +1055,13 @@ async function main() {
     $("thr-v").textContent = `p ≥ ${fmtP(pLo(rv.thr[st.slotOf(tab)]))}`;
     recompute();
   });
+  // while the global threshold is dragged the mosaic's tiles keep their places (new ones at the end)
+  thrSlider.addEventListener("pointerdown", () => { thrHeld = true; });
+  const thrReleased = () => { if (!thrHeld) return; thrHeld = false; syncTiles(); drawAll(); };
+  thrSlider.addEventListener("pointerup", thrReleased);
+  thrSlider.addEventListener("pointercancel", thrReleased);
   thrSlider.addEventListener("change", () => {
+    thrReleased();
     if (typeof tab !== "number") return;
     const m = st.slotOf(tab);
     st.log("threshold", { anatomy: anatName(tab), code: rv.thr[m], p: pLo(rv.thr[m]) });
@@ -1006,7 +1071,7 @@ async function main() {
     const v = +(e.target as HTMLInputElement).value;
     if (!(v >= 0)) return;
     rv.floorMl = v;
-    $("floor-hint").textContent = Math.abs(v - 0.065) < 1e-9 ? "(a 5 mm sphere)" : `(a ${(Math.cbrt(v * 1000 * 6 / Math.PI)).toFixed(1)} mm sphere)`;
+    $("floor-hint").textContent = Math.abs(v - 0.065) < 1e-9 ? "(5 mm sphere)" : `(${(Math.cbrt(v * 1000 * 6 / Math.PI)).toFixed(1)} mm sphere)`;
     st.log("floor", { ml: v });
     for (const b of modelTabs) st.dirty.add(b);
     markUnsaved(); recompute(); (e.target as HTMLElement).blur();
@@ -1035,8 +1100,10 @@ async function main() {
         banner.innerHTML = `<b>RULER</b> · drag across a node in any view to measure it · drag an end to adjust it ·
           <kbd>c</kbd> / <kbd>esc</kbd> stop measuring`;
       } else banner.style.display = "none";
+      syncTiles();
       return;
     }
+    syncTiles();
     const e = edit, c = e.c, col = anatColor(e.bit), sw = `<span class="sw" style="background:${hex(col)}"></span>`;
     const vox = extentVoxels(), ml = vox * st.voxelMl;
     const from = c.model >= 0 ? models[c.model].anatomy : null;
@@ -1248,8 +1315,8 @@ async function main() {
       const j = (((from + dir * k) % N) + N) % N;
       if (rows[j].status === "unset") { openCluster(rows[j]); return; }
     }
-    const nextT = tabOrder[tabOrder.indexOf(tab) + 1];
-    toast(`Every ${anatName(tab)} finding is decided — ] for ${tabName(nextT)}`);
+    const nextT = nextStep();
+    toast(`Every ${anatName(tab)} finding is decided${nextT !== null ? ` — Next ( ] ): ${stepLabel(nextT)}` : ""}`);
   };
   const stepCluster = (dir: 1 | -1) => {
     if (tab === "decisions") { dStep(dir, edit?.c.key ?? null); return; }
@@ -1285,12 +1352,14 @@ async function main() {
     rv.thr[m] = code;
     thrSlider.value = String(codeToSlider(code, TICKS, SLIDER_LO_P));
     $("thr-v").textContent = `p ≥ ${fmtP(pLo(code))}`;
+    thrHeld = true;
     recompute();
     // one log entry (and one unsaved mark) per run of presses, as for a slider drag
     clearTimeout(nudgeLog);
     nudgeLog = setTimeout(() => {
       st.log("threshold", { anatomy: anatName(bit), code: rv.thr[m], p: pLo(rv.thr[m]), via: "keys" });
       st.dirty.add(bit); markUnsaved();
+      thrReleased();
     }, 400);
   };
   const resetCluster = () => {
@@ -1346,6 +1415,7 @@ async function main() {
   };
   const setBrush = (b: typeof brush) => {
     endPaint();
+    if (b !== "none" && mosaic) { setMosaic(null); toast("Mosaic off: paint and erase work in the slice views"); }
     if (b !== "none" && !edit && !openPaint()) return;
     if (b !== "none") rulerMode = false;
     brush = b;
@@ -1435,20 +1505,32 @@ async function main() {
     if (typeof tab !== "number") return;
     const m = st.slotOf(tab), k = rv.unset(m).list.length;
     if (!k || !leaveEdit()) return;
-    if (!confirm(`Accept all ${k} unset ${anatName(tab)} finding${k > 1 ? "s" : ""} as they are (at p ≥ ${fmtP(pLo(rv.thr[m]))})?`)) return;
+    // no confirmation (Steve, 2026-12-27): one u undoes them all
     rv.acceptAll(m);
-    toast(`${k} finding${k > 1 ? "s" : ""} accepted — u undoes them all`);
+    toast(`${k} ${anatName(tab)} finding${k > 1 ? "s" : ""} accepted at p ≥ ${fmtP(pLo(rv.thr[m]))} — u undoes them all`);
     afterDecision();
   };
-  $("b-next-tab").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); stepTab(1); };
-  $("b-start").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setTab(modelTabs[0]); };
-  const stepTab = (d: 1 | -1) => { const k = tabOrder.indexOf(tab); setTab(tabOrder[Math.max(0, Math.min(tabOrder.length - 1, k + d))]); };
+  $("b-next").onclick = (ev) => {
+    (ev.currentTarget as HTMLElement).blur();
+    if (nextStep() !== null) stepTab(1);            // (a model's tab is its bit: 0 is a step)
+    else if (canWrite) void save(true);
+    else location.href = nextCaseUrl();
+  };
+  $("b-decisions").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); setTab("decisions"); };
+  /** [ / ]: the previous / next step (from the Decisions tab: ] Finish, [ the last model). */
+  const stepTab = (d: 1 | -1) => {
+    if (tab === "decisions") { setTab(d > 0 ? "finish" : modelTabs[modelTabs.length - 1]); return; }
+    const k = steps.indexOf(tab);
+    setTab(steps[Math.max(0, Math.min(steps.length - 1, k + d))]);
+  };
 
   // ── space: all overlays off/on (see the CT itself while judging a cluster's extent) ──
   /** Fill + outline, or outline only (o); none while the overlays are hidden. */
   const applyOverlayStyle = () => {
-    slice.setOverlayOpacity(overlaysHidden || outlineMode ? 0 : fillOpacity);
-    slice.setOutlineOpacity(overlaysHidden ? 0 : 1);
+    for (const r of [slice, ms]) {
+      r.setOverlayOpacity(overlaysHidden || outlineMode ? 0 : fillOpacity);
+      r.setOutlineOpacity(overlaysHidden ? 0 : 1);
+    }
     $("st-fill").classList.toggle("on", !outlineMode);
     $("st-outline").classList.toggle("on", outlineMode);
   };
@@ -1472,8 +1554,14 @@ async function main() {
     if (probeView && probeView !== o) $("p-" + probeView).style.display = "none";
     probeView = o;
     const el = $("p-" + o);
-    const ijk = ijkAt(o, u, v);
-    if (!st.inside(...ijk)) { el.style.display = "none"; return; }
+    const html = probeHtml(ijkAt(o, u, v));
+    if (!html) { el.style.display = "none"; return; }
+    el.innerHTML = html;
+    el.style.display = "block";
+  };
+  /** What is at a voxel: HU, the finding there, every model's probability (null: outside the CT). */
+  const probeHtml = (ijk: Vec3i): string | null => {
+    if (!st.inside(...ijk)) return null;
     const i = st.index(...ijk), val = st.seg[i];
     let what = '<span class="dim">not in a finding</span>';
     if (val & PREVIEW && edit) what = `<span class="lab">the finding being edited</span>`;
@@ -1488,10 +1576,9 @@ async function main() {
     const probs = models.map((md, slot) => ({ md, code: st.sparse[slot].get(i) })).filter((x) => x.code > 0)
       .sort((a, b) => b.code - a.code)
       .map((x) => `${short(x.md.anatomy)} ${fmtP(pLo(x.code))}`);
-    el.innerHTML = `<span class="dim">ijk</span> ${ijk.join(", ")}  <span class="dim">HU</span> ${Math.round(halfToFloat(ctHalf[i]))}\n` +
+    return `<span class="dim">ijk</span> ${ijk.join(", ")}  <span class="dim">HU</span> ${Math.round(halfToFloat(ctHalf[i]))}\n` +
       (tab === "ct" ? "" : `${what}\n`) +
       `<span class="dim">p</span> ${probs.length ? probs.join(" · ") : '<span class="dim">&lt; 1e-6 for every model</span>'}`;
-    el.style.display = "block";
   };
 
   // ── view interaction ────────────────────────────────────────────────────────
@@ -1600,6 +1687,247 @@ async function main() {
     drawAll();
   };
 
+  // ── the mosaic: every finding of the list side by side (Steve, 2026-12-27) ────────────────────
+  // One tile per row of the list (a model's findings, or the Decisions tab's), in the list's order,
+  // each on its finding's peak, all at one scale. Pan, zoom and scroll in any tile move every tile
+  // the same way, each relative to its own finding. It stays while the global threshold is dragged
+  // (the tiles keep their places meanwhile), so the readers see the outlines grow, shrink, merge and
+  // vanish side by side: which findings need a threshold of their own, which are false positives.
+  // A click opens a finding (the editor, under the list); a double-click opens it in the views.
+  const MOS_MIN = 150, MOS_MAX = 440, MOS_GAP = 4, MOS_TILES = 400;
+  interface Tile { key: string; c: Cluster; rank: number; el: HTMLDivElement; g: HTMLCanvasElement; o: HTMLCanvasElement;
+    ctx: GPUCanvasContext; label: HTMLSpanElement; probe: HTMLDivElement; detach: () => void }
+  const tiles = new Map<string, Tile>();
+  let tileOrder: string[] = [];
+  /** The global threshold is being dragged (or nudged): the tiles keep their places until it stops. */
+  let thrHeld = false;
+  let revealed: string | null = null;
+  const mosBox = $("mosaic"), mosGrid = $("mos-grid");
+  const volC: Vec3 = [(rasLo[0] + rasHi[0]) / 2, (rasLo[1] + rasHi[1]) / 2, (rasLo[2] + rasHi[2]) / 2];
+  /** A step "forward" along a view's normal (Slicer's: +S, +A, -R), in voxels of its ijk axis. */
+  const fwdDk = (o: Orientation) => { const a = NORMAL_AXIS[o], sg = Math.sign(m4[a * 4 + a]) || 1; return o === "sagittal" ? -sg : sg; };
+  const mosaicRows = (): Cluster[] => tab === "decisions" ? dRows() : typeof tab === "number" ? rowsOf(tab) : [];
+  /** Run fn with ms showing a tile: its plane through the finding's peak (moved by the shared
+   *  slice), centred on the peak plus the shared pan. ms keeps only the shared, relative view. */
+  const withTile = <T>(c: Cluster, fn: (k: number, off01: number) => T): T => {
+    const o = mosaic!, a = NORMAL_AXIS[o];
+    const ijk = [...st.ijkOf(c.peakIdx)];
+    ijk[a] = Math.max(0, Math.min(st.dims[a] - 1, ijk[a] + mosK));
+    const ras = ijkToRas(ijk), rel = ms.getViewState()[o], b = ms.basisOf(o);
+    const d = [ras[0] - volC[0], ras[1] - volC[1], ras[2] - volC[2]];
+    ms.setViewState({ [o]: { panU: rel.panU + dot(d, b.uDir), panV: rel.panV + dot(d, b.vDir), zoom: rel.zoom } });
+    try { return fn(ijk[a], ms.offset01Along(o, ras)); } finally { ms.setViewState({ [o]: rel }); }
+  };
+  /** The first field of view: about twice the larger findings' size (48-140 mm). */
+  const initialFov = () => {
+    const ext = mosaicRows().map((c) => Math.max(...[0, 1, 2].map((a) => (c.hi[a] - c.lo[a] + 1) * st.spacing[a]))).sort((a, b) => a - b);
+    return Math.max(48, Math.min(140, 2 * (ext.length ? ext[Math.floor(ext.length * 0.75)] : 30)));
+  };
+  /** The biggest square tiles that fit them all; past MOS_MIN the mosaic scrolls. */
+  const layoutMosaic = (n: number) => {
+    const W = mosBox.clientWidth - 8, H = mosBox.clientHeight - 8;
+    let cols = 0, side = 0;
+    for (let c = 1; c <= Math.max(1, n); c++) {
+      const s = Math.min(MOS_MAX, Math.floor((W - MOS_GAP * (c - 1)) / c));
+      if (s < MOS_MIN) break;
+      const rows = Math.ceil(n / c);
+      if (rows * s + (rows - 1) * MOS_GAP <= H) { cols = c; side = s; break; }
+    }
+    if (!cols) { cols = Math.max(1, Math.floor((W + MOS_GAP) / (MOS_MIN + MOS_GAP))); side = Math.floor((W - MOS_GAP * (cols - 1)) / cols); }
+    mosGrid.style.gridTemplateColumns = `repeat(${cols}, ${side}px)`;
+    mosGrid.style.gridAutoRows = `${side}px`;
+  };
+  const clearTiles = () => { for (const t of tiles.values()) { t.detach(); t.el.remove(); } tiles.clear(); tileOrder = []; revealed = null; };
+  let swallowTileUp = false;
+  const openFromTile = (t: Tile, leave: boolean) => {
+    if (!mosaic) return;
+    const c = t.c;
+    if (!edit || edit.c.key !== c.key) openCluster(c);
+    if (leave) { setMosaic(null); st.log("mosaic-open", { key: c.key, id: c.id }); }
+  };
+  const makeTile = (c: Cluster): Tile => {
+    const o = mosaic!;
+    const el = document.createElement("div");
+    el.className = "tile"; el.dataset.key = c.key;
+    const g = document.createElement("canvas"), ovc = document.createElement("canvas");
+    ovc.className = "ov";
+    const label = document.createElement("span"); label.className = "tl";
+    const probe = document.createElement("div"); probe.className = "probe";
+    el.append(g, ovc, label, probe);
+    const ctx = g.getContext("webgpu") as GPUCanvasContext;
+    ctx.configure({ device: dev, format: preferred, viewFormats: [srgb], alphaMode: "opaque" });
+    const t: Tile = { key: c.key, c, rank: 0, el, g, o: ovc, ctx, label, probe, detach: () => {} };
+    // the views' gestures, on the SHARED view: wheel / left-drag scroll, ctrl+wheel and right-drag
+    // zoom, shift- or middle-drag pan
+    const ctl = attachSliceControls(ovc, {
+      orient: o,
+      getSlice: () => ms,
+      step: (fwd) => { const lim = st.dims[NORMAL_AXIS[o]]; mosK = Math.max(-lim, Math.min(lim, mosK + (fwd ? 1 : -1) * fwdDk(o))); },
+      scrollMmPerPx: SCROLL_MM_PER_PX, stepMm: () => st.spacing[NORMAL_AXIS[o]],
+      redraw: () => drawAll(),
+      hooks: { onDoubleClick: () => { swallowTileUp = true; openFromTile(t, true); return true; } },
+    });
+    t.detach = ctl.detach;
+    let down: { x: number; y: number; t: number } | null = null;
+    ovc.addEventListener("pointerdown", (e) => { if (e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey) down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+    ovc.addEventListener("pointerup", (e) => {
+      const d = down; down = null;
+      if (swallowTileUp) { swallowTileUp = false; return; }
+      if (!d || e.button !== 0 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4 || performance.now() - d.t > 600) return;
+      openFromTile(t, false);
+    });
+    ovc.addEventListener("pointermove", (e) => {
+      if (!mosaic || e.buttons) return;
+      const r = ovc.getBoundingClientRect();
+      const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
+      const ijk = withTile(t.c, (_k, off01) => rasToIjk(ms.viewToRas(o, off01, u, v, r.width / r.height)));
+      const html = probeHtml(ijk);
+      probe.style.display = html ? "block" : "none";
+      if (html) probe.innerHTML = html;
+    });
+    ovc.addEventListener("pointerleave", () => { probe.style.display = "none"; });
+    return t;
+  };
+  /** The tiles for the list as it is now: new ones made, gone ones dropped, labels and states. */
+  const syncTiles = () => {
+    if (!mosaic) return;
+    const rows = mosaicRows().slice(0, MOS_TILES);
+    const byKey = new Map(rows.map((c, j) => [c.key, { c, rank: j + 1 }]));
+    let order = rows.map((c) => c.key);
+    if (thrHeld) {
+      // dragging: the tiles still listed keep their places; new ones go at the end
+      const kept = tileOrder.filter((k) => byKey.has(k)), had = new Set(kept);
+      order = [...kept, ...order.filter((k) => !had.has(k))];
+    }
+    for (const [k, t] of tiles) if (!byKey.has(k)) { t.detach(); t.el.remove(); tiles.delete(k); }
+    order.forEach((k, j) => {
+      const { c, rank } = byKey.get(k)!;
+      let t = tiles.get(k);
+      if (!t) { t = makeTile(c); tiles.set(k, t); }
+      t.c = c; t.rank = rank;
+      if (mosGrid.children[j] !== t.el) mosGrid.insertBefore(t.el, mosGrid.children[j] ?? null);
+      const bit = typeof tab === "number" ? tab : c.anatomy;
+      const chip = tab === "decisions" ? decisionText(c.status, c.anatomy, c.model) : chipOf(c, bit);
+      const html = `<b>${rank}</b>${c.id ? ` #${c.id}` : ""} ${chip} · ${fmtMl(rv.ml(c))} mL · p ${fmtP(pLo(c.peak))}`;
+      if (t.label.innerHTML !== html) t.label.innerHTML = html;
+      t.el.classList.toggle("acc", c.status === "accepted");
+      t.el.classList.toggle("rej", c.status === "rejected");
+      t.el.classList.toggle("cur", !!edit && edit.c.key === k);
+      t.el.title = `${rank}${c.id ? ` · #${c.id}` : ""} · ${fmtMl(rv.ml(c))} mL · peak p ${fmtP(pLo(c.peak))} — click: open · double-click: open in the views`;
+    });
+    tileOrder = order;
+    layoutMosaic(order.length);
+    const empty = $("mos-empty");
+    empty.style.display = order.length ? "none" : "block";
+    if (!order.length) empty.textContent = tab === "decisions" ? "No decision is listed." : "No findings at this threshold: lower the global threshold to see more.";
+    // the open finding's tile in view (once per finding opened)
+    const ek = edit?.c.key ?? null;
+    if (ek !== revealed) { revealed = ek; if (ek) tiles.get(ek)?.el.scrollIntoView({ block: "nearest" }); }
+  };
+  /** One tile: the CT and the labels (gpu), and its outlines. */
+  const drawTile = (t: Tile, gpuToo = true) => {
+    if (!mosaic) return;
+    const o = mosaic, a = NORMAL_AXIS[o];
+    fit(t.g);
+    const W = t.g.width, H = t.g.height;
+    withTile(t.c, (k, off01) => {
+      if (gpuToo) {
+        ms.setPlane(o, off01);
+        ms.renderToView(t.ctx.getCurrentTexture().createView({ format: srgb }), W, H);
+      }
+      const c = t.o;
+      if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+      const ctx = c.getContext("2d")!;
+      ctx.clearRect(0, 0, W, H);
+      if (overlaysHidden) return;
+      const toScreen = (p: Vec3) => { const q = ms.rasToView(o, off01, p, W / H); return [q.u * W, q.v * H]; };
+      // the voxels this tile shows
+      const p0 = rasToIjkF(ms.viewToRas(o, off01, 0, 0, W / H)), p1 = rasToIjkF(ms.viewToRas(o, off01, 1, 1, W / H));
+      const lo = [0, 1, 2].map((x) => Math.max(0, Math.floor(Math.min(p0[x], p1[x])) - 1));
+      const hi = [0, 1, 2].map((x) => Math.min(st.dims[x] - 1, Math.ceil(Math.max(p0[x], p1[x])) + 1));
+      lo[a] = hi[a] = k;
+      const dpr = W / Math.max(1, c.clientWidth);
+      const stroke = (path: Path2D, w: number, col: string) => {
+        ctx.lineWidth = (w + 1.6) * dpr; ctx.strokeStyle = "rgba(0,0,0,0.65)"; ctx.stroke(path);
+        ctx.lineWidth = w * dpr; ctx.strokeStyle = col; ctx.stroke(path);
+      };
+      ctx.save();
+      ctx.lineJoin = "round";
+      // the model's other unset findings: thin, in its colour
+      if (typeof tab === "number") {
+        const cand = loopsIn(a, k, lo, hi, (v) => (v & CAND) !== 0);
+        if (cand.loops.length) stroke(pathWith(cand, toScreen), 1.2, hex(anatColor(tab)));
+      }
+      const open = edit && edit.c.key === t.key;
+      if (open) {
+        // open in the editor: its extent, as marching ants (the local threshold moves them)
+        const ants = loopsIn(a, k, lo, hi, (v) => (v & PREVIEW) !== 0);
+        if (ants.loops.length) {
+          const path = pathWith(ants, toScreen);
+          ctx.lineJoin = "miter"; ctx.lineWidth = 1.75 * dpr; ctx.strokeStyle = "#000"; ctx.stroke(path);
+          ctx.setLineDash([5 * dpr, 5 * dpr]); ctx.lineDashOffset = -antsPhase * dpr; ctx.strokeStyle = "#fff"; ctx.stroke(path);
+          ctx.setLineDash([]);
+          if (!antsTimer) antsTimer = setInterval(tickAnts, 80);
+        }
+      } else {
+        // this tile's finding: its own voxels, bolder
+        const own = clusterLoops(t.c, a, k, lo, hi);
+        const col = t.c.status === "rejected" ? "#ff6b74" : hex(brighter(anatColor(t.c.status === "accepted" ? t.c.anatomy : typeof tab === "number" ? tab : t.c.anatomy)));
+        if (own.loops.length) stroke(pathWith(own, toScreen), 2.2, col);
+      }
+      ctx.restore();
+    });
+  };
+  /** Loops of one cluster's own voxels on slice k across axis a, over a box. */
+  const clusterLoops = (c: Cluster, a: 0 | 1 | 2, k: number, lo: number[], hi: number[]): Loops => {
+    const a1 = ((a + 1) % 3) as 0 | 1 | 2, a2 = ((a + 2) % 3) as 0 | 1 | 2;
+    const w = hi[a1] - lo[a1] + 1, h = hi[a2] - lo[a2] + 1;
+    const res: Loops = { key: null, k, a, a1, a2, lo1: lo[a1], lo2: lo[a2], loops: [] };
+    if (k < c.lo[a] || k > c.hi[a] || w <= 0 || h <= 0) return res;
+    const [dx, dy] = st.dims, sv = dx * dy, mask = new Uint8Array(w * h), p = [0, 0, 0];
+    let any = false;
+    for (let j = 0; j < c.voxels.length; j++) {
+      const i = c.voxels[j], z = Math.floor(i / sv), r = i - z * sv, y = Math.floor(r / dx);
+      p[0] = r - y * dx; p[1] = y; p[2] = z;
+      if (p[a] !== k) continue;
+      const u = p[a1] - lo[a1], v = p[a2] - lo[a2];
+      if (u >= 0 && u < w && v >= 0 && v < h) { mask[v * w + u] = 1; any = true; }
+    }
+    if (any) res.loops = maskLoops(mask, w, h);
+    return res;
+  };
+  /** Draw the tiles in view (the mosaic scrolls when they do not all fit). */
+  const renderMosaic = () => {
+    const top = mosBox.scrollTop, bottom = top + mosBox.clientHeight;
+    for (const t of tiles.values()) {
+      const y0 = t.el.offsetTop, y1 = y0 + t.el.offsetHeight;
+      if (y1 >= top && y0 <= bottom) drawTile(t);
+    }
+  };
+  mosBox.addEventListener("scroll", () => drawAll(), { passive: true });
+  const setMosaic = (o: Orientation | null) => {
+    if (o && typeof tab !== "number" && tab !== "decisions") { toast("The mosaic shows a list: a model's findings (steps 2–5) or the decisions"); return; }
+    const was = mosaic;
+    if (was === o) return;
+    if (was) mosFovMm = ms.spanMmFor(was) / ms.getViewState()[was].zoom;
+    clearTiles();
+    mosaic = o;
+    if (o) {
+      if (rulerMode) setRulerMode(false);
+      if (brush !== "none") setBrush("none");
+      if (!mosFovMm) mosFovMm = initialFov();
+      mosK = 0;
+      ms.setViewState({ [o]: { panU: 0, panV: 0, zoom: ms.spanMmFor(o) / mosFovMm } });
+    }
+    document.body.classList.toggle("mosaic", !!o);
+    for (const b of document.querySelectorAll<HTMLButtonElement>("button[data-mosaic]")) b.classList.toggle("on", b.dataset.mosaic === o);
+    st.log("mosaic", { orient: o, fov_mm: o ? +mosFovMm.toFixed(1) : null });
+    syncTiles(); drawAll();
+  };
+  for (const b of document.querySelectorAll<HTMLButtonElement>("button[data-mosaic]")) {
+    b.onclick = () => { b.blur(); const o = b.dataset.mosaic as Orientation; setMosaic(mosaic === o ? null : o); };
+  }
+
   // ── rulers: the list, and the edits ──────────────────────────────────────────
   const ABBR: Record<Orientation, string> = { axial: "ax", coronal: "cor", sagittal: "sag" };
   const rulersChanged = () => { rulersDirty = true; markUnsaved(); renderRulers(); drawAll(); };
@@ -1678,6 +2006,7 @@ async function main() {
     renderRulers(); drawAll();
   };
   const setRulerMode = (on: boolean) => {
+    if (on && mosaic) { setMosaic(null); toast("Mosaic off: rulers are drawn in the slice views"); }
     if (on && edit && brush !== "none") setBrush("none");
     rulerMode = on;
     st.log("ruler-mode", { on });
@@ -1687,7 +2016,8 @@ async function main() {
   // ── Esc: step out of the innermost mode ───────────────────────────────────────
   //   a stroke in progress -> ends it (kept); a ruler being drawn -> dropped; paint/erase -> stops
   //   the brush (a cluster painted from scratch with nothing painted yet is dropped); ruler mode ->
-  //   off; an open cluster -> Back (closed without a decision); a maximized view -> restored.
+  //   off; an open cluster -> Back (closed without a decision); the mosaic -> the views; a
+  //   maximized view -> restored.
   const escape = () => {
     if (painting) { endPaint(); return; }
     if (rulerDraw || rulerEdit) { rulerDraw = null; rulerEdit = null; drawAll(); return; }
@@ -1698,6 +2028,7 @@ async function main() {
     }
     if (rulerMode) { setRulerMode(false); return; }
     if (edit) { if (editChanged()) toast("changes dropped (the finding was not decided)"); back(); return; }
+    if (mosaic) { setMosaic(null); return; }
     if (max3d) { setMax3d(false); return; }
     if (maxView) setMax(null);
   };
@@ -1721,6 +2052,8 @@ async function main() {
       orient: o,
       getSlice: () => slice,
       step: (fwd) => { off[o] = sliceIx.wheel(o, off[o], fwd); snapPlane(o); },
+      // left-drag: millimetres of tissue per pixel, the same in every view and every scan
+      scrollMmPerPx: SCROLL_MM_PER_PX, stepMm: () => sliceIx.spacing(o),
       redraw: () => {
         const k = vsKey(o);
         if (k === lastVS[o]) { drawAll(); return; }      // a slice step, not a zoom/pan
@@ -1856,7 +2189,7 @@ async function main() {
       clickTimer = setTimeout(() => { clickTimer = 0; handleClick(o, rasToIjk(ras), ras); }, Math.max(0, 360 - (performance.now() - tDown)));
     });
   }
-  globalThis.addEventListener("resize", () => drawAll());
+  globalThis.addEventListener("resize", () => { syncTiles(); drawAll(); });
 
   // where the annotator looked (dwell-time maps later)
   let lastView = "";
@@ -1976,6 +2309,23 @@ async function main() {
       overridden: rv.decided.filter((c) => !!overridden(c)).length, review_of: cfg.reviewOf ?? null };
   };
   let saving = false;
+  // the save's progress: on the button pressed, and as a bar under the buttons
+  const saveBtnHtml = { save: $("save").innerHTML, "save-next": $("save-next").innerHTML };
+  const saveProgress = (which: "save" | "save-next" | null, done = 0, total = 1, label = "") => {
+    const bar = $("save-bar"), fill = bar.firstElementChild as HTMLElement;
+    bar.classList.toggle("on", !!which);
+    fill.style.width = which ? `${Math.round(100 * done / Math.max(1, total))}%` : "0";
+    for (const id of ["save", "save-next"] as const) {
+      const b = $(id) as HTMLButtonElement;
+      b.disabled = !!which || !canWrite;
+      b.innerHTML = which === id ? label : saveBtnHtml[id];
+    }
+    ($("b-next") as HTMLButtonElement).disabled = !!which;
+  };
+  const nextCaseUrl = () => {
+    const k = cfg.cases.indexOf(caseId);
+    return `lnq-annotate.html?case=${cfg.cases[(k + 1) % cfg.cases.length]}${round}`;
+  };
   const save = async (next: boolean) => {
     if (saving) return;
     if (!canWrite) { toast(`view only: ${me.user} cannot save in ${cfg.db}`); return; }
@@ -1985,32 +2335,52 @@ async function main() {
     const bits = [...st.dirty].sort();
     // only the rulers or the notes changed: they still need a save, so one anatomy carries them
     if (!bits.length && (rulersDirty || unsaved)) bits.push(typeof tab === "number" ? tab : modelTabs[0]);
+    if (!bits.length) {
+      // nothing to save: nothing is written (Save & next just goes on)
+      saving = false;
+      toast("nothing changed since the last save");
+      if (next) { saveProgress(next ? "save-next" : "save", 1, 1, nextCase ? `Opening ${nextCase}…` : "Opening…"); location.href = nextCaseUrl(); }
+      return;
+    }
     const rulersOut = rulers.map((r) => ({ n: r.n, name: r.name, p1: r.p1, p2: r.p2, length_mm: +rulerLen(r.p1, r.p2).toFixed(2),
       plane: r.plane, slice_ijk: rasToIjk(r.p1)[NORMAL_AXIS[r.plane]], created_at: r.created_at, created_by: r.created_by }));
+    const which = next ? "save-next" : "save";
+    // the steps: three shared blobs, then per anatomy its label, its markups, its head and the Annotation
+    const total = 3 + 4 * bits.length;
+    let nDone = 0;
+    const tick = <T>(x: T): T => { nDone++; saveProgress(which, nDone, total, `Saving… ${nDone}/${total}`); return x; };
+    saveProgress(which, 0, total, `Saving… 0/${total}`);
     try {
       st.log("save", { bits, next });
       $("save-state").textContent = "saving…";
       const evBytes = new TextEncoder().encode(st.events.map((e) => JSON.stringify(e)).join("\n") + "\n");
-      const evBlob = await putBlob(cfg, await sha256Hex(evBytes), evBytes, `${caseId}_events.jsonl`, "application/x-ndjson");
-      const rej = await rejectedNrrd(st);
-      const rejBlob = rej ? await putBlob(cfg, await sha256Hex(rej.bytes), rej.bytes, `${caseId}_rejected.seg.nrrd`, "application/octet-stream") : null;
       // the whole case's decisions (every cluster's voxels as runs): one blob, in every anatomy saved
-      const reviewDoc = rv.serialize();
-      const rvBytes = new TextEncoder().encode(JSON.stringify(reviewDoc));
-      const rvBlob = await putBlob(cfg, await sha256Hex(rvBytes), rvBytes, `${caseId}_review.json`, "application/json");
+      const rvBytes = new TextEncoder().encode(JSON.stringify(rv.serialize()));
+      const [evBlob, rej, rvBlob] = await Promise.all([
+        sha256Hex(evBytes).then((h) => putBlob(cfg, h, evBytes, `${caseId}_events.jsonl`, "application/x-ndjson")).then(tick),
+        rejectedNrrd(st).then(async (rej) => tick(rej
+          ? { rej, blob: await putBlob(cfg, await sha256Hex(rej.bytes), rej.bytes, `${caseId}_rejected.seg.nrrd`, "application/octet-stream") }
+          : null)),
+        sha256Hex(rvBytes).then((h) => putBlob(cfg, h, rvBytes, `${caseId}_review.json`, "application/json")).then(tick),
+      ]);
+      const rejBlob = rej?.blob ?? null;
       const saved: string[] = [];
-      for (const bit of bits) {
+      // the anatomies in parallel: each its own chain of versions (a blob both write is stored once)
+      const results = await Promise.allSettled(bits.map(async (bit) => {
         const md = models[st.slotOf(bit)], slot = st.slotOf(bit);
         const proj = cfg.projects[md.anatomy];
-        if (!proj) continue;
-        const seg = await segNrrd(st, bit);
-        const segBlob = await putBlob(cfg, await sha256Hex(seg.bytes), seg.bytes, `${caseId}_${md.anatomy}.seg.nrrd`, "application/octet-stream");
+        if (!proj) { tick(0); tick(0); tick(0); tick(0); return; }
         const mine = rv.decided.filter((c) => c.anatomy === bit || c.model === slot);
         const mk = new TextEncoder().encode(markupsJson(st, bit, mine));
-        const mkBlob = await putBlob(cfg, await sha256Hex(mk), mk, `${caseId}_${md.anatomy}.mrk.json`, "application/json");
+        const segP = segNrrd(st, bit);
+        const [seg, segBlob, mkBlob, head] = await Promise.all([
+          segP,
+          segP.then(async (sg) => tick(await putBlob(cfg, await sha256Hex(sg.bytes), sg.bytes, `${caseId}_${md.anatomy}.seg.nrrd`, "application/octet-stream"))),
+          sha256Hex(mk).then((h) => putBlob(cfg, h, mk, `${caseId}_${md.anatomy}.mrk.json`, "application/json")).then(tick),
+          headAnnotation(proj.project_id, caseId).then(tick),
+        ]);
         const pg = rv.progress(bit);
         const done = complete[bit] && pg.unset === 0;
-        const head = await headAnnotation(proj.project_id, caseId);
         const v = ((head?.version as number) ?? 0) + 1;
         const id = `annotation:lnqweb.${proj.project_id.slice(8, 16)}.${caseId}.v${String(v).padStart(3, "0")}`;
         await putAnnotation({
@@ -2023,7 +2393,7 @@ async function main() {
           // each ref names the attachment its blob really has (another case may have stored the same bytes first)
           seg_ref: { blob_id: segBlob.id, attachment: segBlob.attachment }, markups_ref: { blob_id: mkBlob.id, attachment: mkBlob.attachment },
           events_ref: { blob_id: evBlob.id, attachment: evBlob.attachment },
-          rejected_ref: rejBlob ? { blob_id: rejBlob.id, attachment: rejBlob.attachment, voxels: rej!.voxels } : null,
+          rejected_ref: rejBlob ? { blob_id: rejBlob.id, attachment: rejBlob.attachment, voxels: rej!.rej.voxels } : null,
           review_ref: { blob_id: rvBlob.id, attachment: rvBlob.attachment },
           anatomy: md.anatomy, model: md.model, complete: done,
           voxels: seg.voxels, ml: +seg.ml.toFixed(3), extent_ijk: seg.extent,
@@ -2041,9 +2411,12 @@ async function main() {
           app_version: APP_VERSION, payload: { version: "v1", worker_version: meta.worker_version, seg0_sha256: meta.seg0.sha256 },
           dev: cfg.dev,
         });
+        tick(0);
         saved.push(`${md.anatomy} v${v}`);
         st.dirty.delete(bit);
-      }
+      }));
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed) throw failed.reason;
       st.dirty.clear();
       if (saved.length) rulersDirty = false;
       unsaved = false;
@@ -2051,10 +2424,13 @@ async function main() {
       ($("save-state") as HTMLElement).style.color = "#7ad992";
       toast(saved.length ? `saved to ${cfg.db}: ${saved.join(", ")}` : "nothing changed since the last save");
       if (next) {
-        const k = cfg.cases.indexOf(caseId);
-        location.href = `lnq-annotate.html?case=${cfg.cases[(k + 1) % cfg.cases.length]}${round}`;
+        saveProgress(which, total, total, nextCase ? `Opening ${nextCase}…` : "Opening…");
+        location.href = nextCaseUrl();
+        return;
       }
+      saveProgress(null);
     } catch (err) {
+      saveProgress(null);
       $("save-state").textContent = "SAVE FAILED";
       ($("save-state") as HTMLElement).style.color = "#ff6b74";
       status(`save failed: ${(err as Error).message}`, true);
@@ -2095,13 +2471,12 @@ async function main() {
   wlSel.onchange = () => {
     let [w, l] = CT_PRESETS[wlSel.value];
     if (w === 0) { const [lo, hi] = prep.ct.range; w = hi - lo; l = (hi + lo) / 2; }
-    slice.setWindowLevel(w, l); wlSel.blur(); drawAll();
+    slice.setWindowLevel(w, l); ms.setWindowLevel(w, l); wlSel.blur(); drawAll();
   };
 
   mark("ui-setup");
   // ── go: the CT tab, the whole scan, no overlays ──────────────────────────────
   applyOverlayStyle(); renderRulers();
-  $("b-start").textContent = `Start: ${tabName(modelTabs[0])} ▸`;
   jumpTo(focus);
   rememberVS(); updateZoomBtn();
   applyTabDisplay();
@@ -2113,6 +2488,23 @@ async function main() {
   const nextCase = kk >= 0 && cfg.cases.length > 1 ? cfg.cases[(kk + 1) % cfg.cases.length] : null;
   const prefetch: PrefetchState = { caseId: nextCase ?? "", done: !nextCase };
   const readyMsg = () => (ctDoneMsg || loadedMsg) + (prefetch.done && nextCase && !prefetch.skipped && !prefetch.error ? " · next case ready" : "");
+  /** Under Save & next: how far the next case's preparation is (ready: it opens from the disk). */
+  const showNext = () => {
+    const el = $("next-state");
+    if (!nextCase) { el.textContent = ""; return; }
+    const MB = (b: number) => Math.round(b / 1e6);
+    if (q.has("noprefetch")) el.textContent = `next case ${nextCase}: not prepared ahead (?noprefetch)`;
+    else if (prefetch.done) {
+      el.textContent = prefetch.error ? `next case ${nextCase}: not prepared (${prefetch.error}) — it downloads when opened`
+        : prefetch.skipped ? `next case ${nextCase}: not prepared (${prefetch.skipped})` : `next case ${nextCase}: ready ✓ (opens at once)`;
+      el.style.color = prefetch.error || prefetch.skipped ? "#ff8a5c" : "#7ad992";
+    } else if (prefetch.total != null) {
+      const b = prefetch.bytes ?? 0, t = Math.max(1, prefetch.total);
+      el.textContent = `next case ${nextCase}: preparing ${Math.round(100 * b / t)}% (${MB(b)} / ${MB(t)} MB)`;
+    } else el.textContent = prog && prog.count < prog.loaded.length ? `next case ${nextCase}: prepared once this CT is in` : `next case ${nextCase}: preparing…`;
+  };
+  prefetch.onChange = showNext;
+  showNext();
   (globalThis as unknown as { __lnqaPrefetch: PrefetchState }).__lnqaPrefetch = prefetch;
   pruneCache(nextCase ? [caseId, nextCase] : [caseId]);
   if (nextCase && !q.has("noprefetch")) {
@@ -2174,6 +2566,16 @@ async function main() {
     rulers: () => rulers.map((r) => ({ ...r, mm: +rulerLen(r.p1, r.p2).toFixed(2) })), rulerMode: () => rulerMode, setRulerMode,
     rulerSel: () => rulerSel, rulersDirty: () => rulersDirty, gotoRuler, deleteRuler,
     maxView: () => maxView, max3d: () => max3d, setMax, setMax3d, outlineMode: () => outlineMode, setOutlineMode,
+    /** The mosaic: its orientation, its tiles in order (key, rank), its slice and field of view. */
+    mosaic: () => mosaic && { orient: mosaic, keys: [...tileOrder], ranks: tileOrder.map((k) => tiles.get(k)!.rank), k: mosK,
+      fovMm: ms.spanMmFor(mosaic) / ms.getViewState()[mosaic].zoom, pan: ms.getViewState()[mosaic],
+      cur: [...tiles.values()].filter((t) => t.el.classList.contains("cur")).map((t) => t.key) },
+    setMosaic, thrHeld: () => thrHeld,
+    /** Page (CSS px) position of a tile's centre (for a CDP click). */
+    tileAt: (key: string) => { const t = tiles.get(key); if (!t) return null; const r = t.o.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, r.width]; },
+    /** Each visible tile's own outline, as loop counts (0: the finding is not on its slice). */
+    tileLoops: () => [...tiles.values()].map((t) => withTile(t.c, (k) => clusterLoops(t.c, NORMAL_AXIS[mosaic!], k, [0, 0, 0], st.dims.map((d) => d - 1)).loops.length)),
+    scrollMmPerPx: SCROLL_MM_PER_PX,
     jumpMark: () => jumpMark && { ijk: rasToIjk(jumpMark.ras), live: performance.now() < jumpMark.until },
     /** The 3D view's pick at (u, v) in [0, 1] (RAS, or null for no surface there). */
     pick3d: async (u: number, v: number) => await view3d.pick(u, v),

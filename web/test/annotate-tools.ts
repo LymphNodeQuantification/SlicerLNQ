@@ -269,7 +269,9 @@ check("scrolled away from the ruler's slice", (await L("L.sliceIndex()")) !== k0
 await ev(`document.querySelector('#ruler-body tr td:nth-child(3)').click()`);
 await sleep(300);
 check("a click on the list row goes back to its slice", (await L("L.sliceIndex()")) === k0);
-// rename
+// rename (the Rulers section starts collapsed: open it, as a reader would)
+check("the Rulers section starts collapsed", (await ev(`document.getElementById('sec-rulers').open`)) === false);
+await ev(`document.querySelector('#sec-rulers > summary').click()`);
 await ev(`document.querySelector('#ruler-body button[data-ren]').click()`);
 await sleep(100);
 await send("Input.insertText", { text: "node 3 short axis" });

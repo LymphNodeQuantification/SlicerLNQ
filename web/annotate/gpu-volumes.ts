@@ -52,11 +52,13 @@ export class LabelTexture {
   readonly palette: GPUTexture;
   visible = [true, true, true, true];
   previewColor: [number, number, number] = [255, 255, 255];
-  constructor(private dev: GPUDevice, private st: CaseState) {
+  /** uploadAll false: the texture starts as zeros (as every new WebGPU texture does), for a label
+   *  volume that is empty but for the boxes in st.changedBoxes (the caller uploads those). */
+  constructor(private dev: GPUDevice, private st: CaseState, uploadAll = true) {
     const [dx, dy, dz] = st.dims;
     this.tex = dev.createTexture({ size: [dx, dy, dz], dimension: "3d", format: "r8uint", usage: U.TEXTURE_BINDING | U.COPY_DST });
     const sliceVox = dx * dy, step = Math.max(1, Math.floor((32 << 20) / sliceVox));
-    for (let k = 0; k < dz; k += step) {
+    for (let k = 0; uploadAll && k < dz; k += step) {
       const k1 = Math.min(dz, k + step);
       dev.queue.writeTexture({ texture: this.tex, origin: [0, 0, k] }, st.seg.subarray(k * sliceVox, k1 * sliceVox),
         { bytesPerRow: dx, rowsPerImage: dy }, [dx, dy, k1 - k]);
