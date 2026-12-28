@@ -260,6 +260,23 @@ here, looking unfinished. Two flags in the list catch this:</p>
     <i>touches #3 · 3.49 mL accepted as axillary</i> with a button, <b>Make it inguinal</b>. That moves the whole decided
     finding to this group; the one you have open stays open, to accept. One undo step: <kbd>esc</kbd>, then <kbd>u</kbd>.</li>
 </ul>
+<h3 id="anatomy">Anatomy flags</h3>
+<p>Cases that have been through a whole-body segmentation (TotalSegmentator; the cases arrive a few at a time, and the
+worklist marks them <b>anatomy ✓</b>) get two more flags, in the list and in the editor:</p>
+<ul>
+  <li><b class="warn">⚠ ing. region</b>: most of the finding lies in another group's region: by the femur (inguinal), by the
+    humerus and scapula outside the chest (axillary), in the mediastinum, or in the abdomen or pelvis. The editor says which,
+    and marks that group's button under <b>accept as</b>.</li>
+  <li><b class="warn">⚠ 62% aorta</b>: that share of the finding lies <i>inside</i> a structure a node cannot be (a bone, a
+    vessel, the heart, an organ, the bowel, a muscle, a lung). The editor says so, and the structure is outlined, dotted, in the
+    views. The segmentation is coarser than the CT (1.5 mm), so a node that only touches a vessel is not flagged.</li>
+</ul>
+<p>The flags only point; they decide nothing. Each decision keeps the flags it was shown, so how often they were right can be
+counted later.</p>
+<p>To see the segmentation itself: <b>Display → anatomy</b> (with its slider for how opaque) colours every structure in the
+slice views, under the findings: bone ivory, arteries red, veins blue, organs brown, bowel ochre, muscle rose, lung pale blue.
+<kbd>space</kbd> hides it with the other overlays. Shown or not, the probe under the views names the structure and the region
+under the mouse (<i>anatomy left femur · inguinal region</i>). The Display panel also says whether this case has anatomy yet.</p>
 <figure class="shot side" data-shot="decided" data-margin="0 0 250 0" data-fs="15">
   <div class="frame"><img src="shots/decided.webp" alt="The list after four decisions" width="312" height="596"></div>
   <ol class="callouts">

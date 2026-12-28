@@ -81,6 +81,9 @@ export interface Cluster {
   history: Prior[];
   /** Checkers who agreed with the decision as it stands. */
   checks: Check[];
+  /** The warnings shown for it when it was decided (Review.flagger): "rival:inguinal", "touches:axillary",
+   *  "region:inguinal", "in:aorta". Absent in saves before 2026-12-28. */
+  flags?: string[];
 }
 
 const round1 = (ms: number) => Math.round(ms / 100) / 10;
@@ -113,6 +116,8 @@ export class Review {
   candModel = -1;
   /** When this session's previous decision (or check) was made; 0 before the first. */
   lastT = 0;
+  /** The warnings a cluster shows before it is decided (the page sets it); kept with the decision. */
+  flagger: ((c: Cluster) => string[]) | null = null;
 
   constructor(readonly st: CaseState, public user: string) {
     this.thr = st.models.map(() => codeOf(DEFAULT_THRESHOLD_P));
@@ -251,6 +256,7 @@ export class Review {
       confidence?: number | null; openS?: number } = {}): Cluster | null {
     const st = this.st;
     if (!voxels.length) return null;
+    const shown = this.flagger ? this.flagger(c) : [];
     const lifted = opts.lifted ?? null;
     const before = lifted ? lifted.before : [...this.decided];
     const onUndo = () => { this.decided = before; this.invalidate(); };
@@ -281,7 +287,7 @@ export class Review {
       local: m >= 0 && code !== this.thr[m], edited: !!opts.edited || c.edited, added: !!opts.added || c.added,
       bulk: !!opts.bulk, decidedAt: t.now, by: this.user,
       confidence: validConfidence(opts.confidence), timeS: round1(t.ms), openS: opts.openS ?? 0,
-      history: was ? [...was.history, priorOf(was)] : [], checks: [],
+      history: was ? [...was.history, priorOf(was)] : [], checks: [], flags: shown,
     };
     this.decided = [...this.decided, d];
     this.markDirty(d, c, lifted?.cluster);
@@ -298,6 +304,7 @@ export class Review {
     const st = this.st;
     const list = this.unset(m).list;
     if (!list.length) return 0;
+    const shown = list.map((c) => (this.flagger ? this.flagger(c) : []));
     const before = [...this.decided];
     let n = 0;
     for (const c of list) n += c.voxels.length;
@@ -308,12 +315,12 @@ export class Review {
     const bit = st.models[m].bit;
     const add: Cluster[] = [];
     const t = this.took(), share = round1(t.ms / list.length);
-    for (const c of list) {
+    list.forEach((c, k) => {
       st.setBits(c.voxels, 1 << bit, DECIDED | CAND | PREVIEW);
       const id = this.nextId++;
       add.push({ ...c, id, key: `c${id}`, status: "accepted", anatomy: bit, bulk: true, decidedAt: t.now, by: this.user,
-        confidence: null, timeS: share, openS: 0, history: [], checks: [] });
-    }
+        confidence: null, timeS: share, openS: 0, history: [], checks: [], flags: shown[k] });
+    });
     this.decided = [...this.decided, ...add];
     st.dirty.add(bit);
     this.invalidate();
@@ -487,6 +494,7 @@ export class Review {
         history: c.history.map((h) => ({ status: h.status, anatomy: anat(h.anatomy), by: h.by, confidence: h.confidence,
           decided_at: iso(h.decidedAt), time_s: h.timeS, open_s: h.openS, voxels: h.voxels, code: h.code, checks: h.checks.map(check) })),
         checks: c.checks.map(check),
+        flags: c.flags ?? [],
         runs: toRuns(c.voxels),
       })),
     };
@@ -519,7 +527,7 @@ export class Review {
         history: (r.history ?? []).map((h) => ({ status: h.status, anatomy: bitOfName(h.anatomy), by: String(h.by ?? ""),
           confidence: validConfidence(h.confidence), decidedAt: Date.parse(h.decided_at) || 0, timeS: +h.time_s || 0,
           openS: +h.open_s || 0, voxels: +h.voxels || 0, code: +h.code || 0, checks: (h.checks ?? []).map(check) })),
-        checks: (r.checks ?? []).map(check) });
+        checks: (r.checks ?? []).map(check), flags: Array.isArray(r.flags) ? r.flags.map(String) : [] });
     }
     this.decided = out;
     this.nextId = Math.max(doc.next_id || 1, ...out.map((c) => c.id + 1));
@@ -694,6 +702,8 @@ export interface ReviewDoc {
     history?: { status: "accepted" | "rejected"; anatomy: string; by: string; confidence: number | null; decided_at: string;
       time_s: number; open_s: number; voxels: number; code: number; checks: SavedCheck[] }[];
     checks?: SavedCheck[];
+    /** Since 2026-12-28: the warnings shown when it was decided. */
+    flags?: string[];
   }[];
 }
 

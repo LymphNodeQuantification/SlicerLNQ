@@ -313,6 +313,9 @@
       <label><span class="muted" style="width:70px">fill</span><input type="range" id="fill" min="0" max="100" value="35"></label>
       <label><input type="checkbox" id="show-rej" checked> rejected findings (faint red) <kbd>x</kbd></label>
       <label><input type="checkbox" id="show-others"> the other classes' accepted findings</label>
+      <div class="row" style="margin:4px 0 0"><label style="margin:0" title="the whole-body segmentation (TotalSegmentator), under the findings; space hides it with the rest"><input type="checkbox" id="show-anat" disabled> anatomy</label>
+        <input type="range" id="anat-alpha" min="10" max="100" value="45" style="flex:1;min-width:0" title="how opaque the anatomy is"></div>
+      <div id="anat-state" class="muted" style="font-size:12px;margin:0 0 4px">loading…</div>
       <label style="white-space:nowrap"><span class="muted" style="flex:none">3D bone ≥</span><input type="range" id="bone" min="100" max="900" value="300" step="10" title="the CT shown in 3D: bone above this many HU" style="flex:1;min-width:0"><span id="bone-v" class="muted" style="flex:none">300 HU</span></label>
       <div class="row">
         <label style="margin:0"><input type="checkbox" id="link-zoom" checked> link zoom</label>

@@ -39,6 +39,7 @@ import { addedCluster, type Cluster, ClusterEdit, type Lifted, Review, type Revi
 import { type Basins, buildBasins, SPLIT_H } from "./annotate/basins.ts";
 import { allJobs, drain, type DrainEvent, type JobAnatomy, type JobBlob, localCopy, outboxAvailable, putJob, type SaveJob, unsent, uploadJob } from "./annotate/outbox.ts";
 import { View3D } from "./annotate/view3d.ts";
+import { type AnatFlag, type Anatomy, anatomyAt, anatomyColors, anatomyFlags, loadAnatomy } from "./annotate/anatomy.ts";
 
 const APP_VERSION = "2.0.0";
 const ORIENTS: Orientation[] = ["axial", "coronal", "sagittal"];
@@ -492,6 +493,7 @@ async function main() {
     const k = sliceIndex(o), nk = st.dims[NORMAL_AXIS[o]];
     $("l-" + o).textContent = `${o} ${Math.min(nk, Math.max(1, k + 1))} / ${nk}`;
     if (prog && prog.count < prog.loaded.length) drawArriving(o, ctx, c.width, c.height, k);
+    if (!overlaysHidden && showAnat && anat) drawAnatFill(o, ctx, c.width, c.height, k);
     if (!overlaysHidden && typeof tab === "number") {
       drawCand(o, ctx, c.width, c.height);
       if (edit && brush === "none") {         // where the cluster being edited is, in every view
@@ -499,6 +501,7 @@ async function main() {
         drawCross(ctx, p.u * c.width, p.v * c.height, { color: "rgba(255,255,255,0.85)", size: 14, gap: 7 });
       }
       drawNear(o, ctx, c.width, c.height);
+      drawAnat(o, ctx, c.width, c.height);
       drawAnts(o, ctx, c.width, c.height);
       drawBrush(o, ctx, c.width, c.height);
     }
@@ -509,7 +512,8 @@ async function main() {
   // ── outlines on a slice: the unset clusters (CAND), and the extent being edited (ants) ──────
   type Loops = { key: unknown; k: number; a: number; a1: number; a2: number; lo1: number; lo2: number; loops: number[][] };
   /** Loops of the voxels whose label passes `test`, on slice k across axis a, over a box. */
-  const loopsIn = (a: 0 | 1 | 2, k: number, lo: ArrayLike<number>, hi: ArrayLike<number>, test: (v: number) => boolean, key: unknown = null): Loops => {
+  const loopsIn = (a: 0 | 1 | 2, k: number, lo: ArrayLike<number>, hi: ArrayLike<number>, test: (v: number) => boolean, key: unknown = null,
+    src: ArrayLike<number> = st.seg): Loops => {
     const a1 = ((a + 1) % 3) as 0 | 1 | 2, a2 = ((a + 2) % 3) as 0 | 1 | 2;
     let loops: number[][] = [];
     if (k >= lo[a] && k <= hi[a] && hi[a1] >= lo[a1] && hi[a2] >= lo[a2]) {
@@ -519,7 +523,7 @@ async function main() {
       const mask = new Uint8Array(w * h);
       for (let y = 0; y < h; y++) {
         const row = base + y * stride[a2];
-        for (let x = 0; x < w; x++) if (test(st.seg[row + x * stride[a1]])) mask[y * w + x] = 1;
+        for (let x = 0; x < w; x++) if (test(src[row + x * stride[a1]])) mask[y * w + x] = 1;
       }
       loops = maskLoops(mask, w, h);
     }
@@ -631,6 +635,95 @@ async function main() {
       ctx.lineWidth = 1.6 * dpr; ctx.strokeStyle = `rgb(${r},${g},${b})`; ctx.stroke(path);
     }
     ctx.restore();
+  };
+  // anatomy from a whole-body segmentation (annotate/anatomy.ts; Steve, 2026-12-28): loaded after the
+  // case opens, when the case has it; a case without it has no anatomy flags and says so
+  let anat: Anatomy | null = null, anatState: "loading" | "none" | "ok" = "loading", anatStamp = 0;
+  const anatCache = new Map<string, AnatFlag[]>();
+  const anatFlagsOf = (c: Cluster): AnatFlag[] => {
+    if (!anat || c.status === "rejected" || !c.voxels.length) return [];
+    const k = `${c.key}:${c.anatomy}:${c.voxels.length}:${c.voxels[0]}:${anatStamp}`;
+    let f = anatCache.get(k);
+    if (!f) {
+      if (anatCache.size > 5000) anatCache.clear();
+      f = anatomyFlags(anat, c.voxels, c.anatomy, (b) => anatName(b));
+      anatCache.set(k, f);
+    }
+    return f;
+  };
+  // the structure an open finding lies inside, outlined (dotted, cyan) near it
+  const anatOutlineCache: Partial<Record<Orientation, { key: string; k: number; loops: Loops }>> = {};
+  const drawAnat = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
+    if (!edit || !anat) return;
+    const f = anatFlagsOf(edit.c).find((x) => x.kind === "overlap");
+    if (!f || f.label == null) return;
+    const lbl = f.label, A = anat, k = sliceIndex(o), key = `${edit.c.key}:${lbl}:${anatStamp}`;
+    let c = anatOutlineCache[o];
+    if (!c || c.key !== key || c.k !== k) {
+      const pad = 24, lo = edit.c.lo.map((v) => Math.max(0, v - pad)) as Vec3i, hi = edit.c.hi.map((v, a) => Math.min(st.dims[a] - 1, v + pad)) as Vec3i;
+      c = anatOutlineCache[o] = { key, k, loops: loopsIn(NORMAL_AXIS[o], k, lo, hi, (v) => v === lbl, null, A.labels) };
+    }
+    if (!c.loops.loops.length) return;
+    const path = pathOf(o, c.loops, W, H), dpr = W / Math.max(1, ov[o].clientWidth);
+    ctx.save();
+    ctx.lineWidth = 2.6 * dpr; ctx.strokeStyle = "rgba(0,0,0,0.55)"; ctx.stroke(path);
+    ctx.setLineDash([2 * dpr, 3 * dpr]); ctx.lineWidth = 1.4 * dpr; ctx.strokeStyle = "#5fd7ff"; ctx.stroke(path);
+    ctx.restore();
+  };
+  // the segmentation itself, when the Display panel asks for it (Steve, 2026-12-28): each slice's labels
+  // as one image in the slice plane, drawn under the outlines
+  let showAnat = false, anatAlpha = 45, anatLut: Uint8Array | null = null;
+  try { showAnat = localStorage.getItem("lnqa.anat") === "1"; anatAlpha = +(localStorage.getItem("lnqa.anatAlpha") ?? 45) || 45; } catch { /* storage blocked */ }
+  const anatImg: Partial<Record<Orientation, { key: string; canvas: HTMLCanvasElement }>> = {};
+  const drawAnatFill = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number, k: number) => {
+    const A = anat!, a = NORMAL_AXIS[o], a1 = ((a + 1) % 3) as 0 | 1 | 2, a2 = ((a + 2) % 3) as 0 | 1 | 2;
+    if (k < 0 || k >= st.dims[a]) return;
+    const key = `${k}:${anatStamp}:${anatAlpha}`;
+    let img = anatImg[o];
+    if (!img || img.key !== key) {
+      const w = st.dims[a1], h = st.dims[a2], stride = [1, st.dims[0], st.dims[0] * st.dims[1]];
+      const canvas = img?.canvas ?? document.createElement("canvas");
+      canvas.width = w; canvas.height = h;
+      const c2 = canvas.getContext("2d")!, id = c2.createImageData(w, h), px = id.data;
+      const lut = anatLut ??= anatomyColors(A), alpha = Math.round(anatAlpha * 2.55);
+      for (let y = 0; y < h; y++) {
+        const row = k * stride[a] + y * stride[a2];
+        for (let x = 0; x < w; x++) {
+          const l = A.labels[row + x * stride[a1]];
+          if (!l) continue;
+          const q = (y * w + x) * 4;
+          px[q] = lut[l * 4]; px[q + 1] = lut[l * 4 + 1]; px[q + 2] = lut[l * 4 + 2]; px[q + 3] = alpha;
+        }
+      }
+      c2.putImageData(id, 0, 0);
+      img = anatImg[o] = { key, canvas };
+    }
+    // the slice plane maps voxel corners to the screen affinely: three points give it
+    const at = (px: number, py: number) => {
+      const p = [0, 0, 0]; p[a] = k; p[a1] = px - 0.5; p[a2] = py - 0.5;
+      const q = slice.rasToView(o, off[o], ijkToRas(p), W / H); return [q.u * W, q.v * H];
+    };
+    const O = at(0, 0), X = at(1, 0), Y = at(0, 1);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.setTransform(X[0] - O[0], X[1] - O[1], Y[0] - O[0], Y[1] - O[1], O[0], O[1]);
+    ctx.drawImage(img.canvas, 0, 0);
+    ctx.restore();
+  };
+  const setShowAnat = (on: boolean) => {
+    showAnat = on;
+    try { localStorage.setItem("lnqa.anat", on ? "1" : "0"); } catch { /* storage blocked */ }
+    ($("show-anat") as HTMLInputElement).checked = on;
+    st.log("show-anatomy", { on });
+    drawAll();
+  };
+  const renderAnatState = () => {
+    const el = document.getElementById("anat-state");
+    if (!el) return;
+    el.innerHTML = anatState === "ok" && anat ? `${escHtml(anat.doc.tool)} ${escHtml(anat.doc.version)} ✓ <span class="muted">(${escHtml(anat.doc.tasks.join(", "))}; flags in the lists; names in the probe)</span>`
+      : anatState === "loading" ? `loading…` : `not available for this case yet (no anatomy flags)`;
+    const cb = document.getElementById("show-anat") as HTMLInputElement | null;
+    if (cb) { cb.disabled = !anat; cb.checked = showAnat && !!anat; }
   };
   // marching ants: the extent of the cluster being edited
   const antsCache: Partial<Record<Orientation, Loops | null>> = {};
@@ -1049,11 +1142,13 @@ async function main() {
       const rival = rv.rivals(c)[0];
       const rivalTxt = rival ? `the ${models[rival.slot].anatomy} model is at least as sure here (p ${fmtP(pLo(rival.code))})` : "";
       const held = c.status === "unset" ? touchingOf(c, bit) : null;
+      const af = anatFlagsOf(c);
+      const afHtml = af.map((f) => `<span class="warn" title="${escHtml(f.text)}">⚠ ${escHtml(f.short)}</span>`).join(" · ");
       const heldTxt = held ? `touches #${held.id}, ${fmtMl(rv.ml(held))} mL ${held.status === "accepted" ? `accepted as ${anatName(held.anatomy)}` : "rejected from another list"}: open it to see` : "";
-      tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""}${rival ? ` · ⚠ ${rivalTxt}` : ""}${held ? ` · ⚠ ${heldTxt}` : ""} — click to open`;
+      tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""}${rival ? ` · ⚠ ${rivalTxt}` : ""}${held ? ` · ⚠ ${heldTxt}` : ""}${af.map((f) => ` · ⚠ ${f.text}`).join("")} — click to open`;
       tr.innerHTML = `<td class="muted">${c.id ? `#${c.id}` : "·"}</td><td>${chipOf(c, bit)}</td>
         <td style="text-align:right">${fmtMl(ml)} mL</td>
-        <td class="flag">${rival ? `<span class="warn" title="${rivalTxt}: check the class">⚠ ${short(models[rival.slot].anatomy)}</span>${flags || held ? " · " : ""}` : ""}${held ? `<span class="warn" title="${heldTxt}">⚠ touches ${held.status === "accepted" ? short(anatName(held.anatomy)) : "rejected"}</span>${flags ? " · " : ""}` : ""}${flags}</td>
+        <td class="flag">${rival ? `<span class="warn" title="${rivalTxt}: check the class">⚠ ${short(models[rival.slot].anatomy)}</span>${flags || held ? " · " : ""}` : ""}${held ? `<span class="warn" title="${heldTxt}">⚠ touches ${held.status === "accepted" ? short(anatName(held.anatomy)) : "rejected"}</span>${flags || afHtml ? " · " : ""}` : ""}${afHtml}${afHtml && flags ? " · " : ""}${flags}</td>
         <td style="text-align:right"><button data-acc title="accept">✓</button> <button data-rej title="reject: a false positive">✗</button></td>`;
       tr.onclick = (ev) => { if (!(ev.target as HTMLElement).closest("button")) openCluster(c); };
       (tr.querySelector("button[data-acc]") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); quickDecide(c, "accepted"); };
@@ -1246,6 +1341,9 @@ async function main() {
       $("e-note").insertAdjacentHTML("beforeend", `<br><span class="warn">⚠ The ${ra} model is at least as sure here (p ${fmtP(pLo(r.code))};
         ${anatName(c.anatomy)} model p ${fmtP(pLo(r.own))}). If it is ${/^[aeiou]/.test(ra) ? "an" : "a"} ${ra} node, accept it as ${short(ra)} below.</span>`);
     }
+    // anatomy: where it lies, and what it lies inside
+    const aflags = c.status === "rejected" ? [] : anatFlagsOf(c);
+    for (const f of aflags) $("e-note").insertAdjacentHTML("beforeend", `<br><span class="warn">⚠ ${escHtml(f.text)}</span>`);
     // decided voxels of another class touching it: say so, and offer to make them this class
     const near = nearNow(), ne = $("e-near");
     ne.style.display = near.length ? "block" : "none";
@@ -1271,10 +1369,10 @@ async function main() {
       const b = document.createElement("button");
       b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${short(md.anatomy)}`;
       b.classList.toggle("on", md.bit === e.bit);
-      const hint = rivals.some((r) => models[r.slot].bit === md.bit);
+      const hint = rivals.some((r) => models[r.slot].bit === md.bit) || aflags.some((f) => f.suggest === md.bit);
       b.classList.toggle("hint", hint);
       b.title = md.bit === e.bit ? `accept this finding as ${md.anatomy} (⏎, or 1–5 with a confidence)`
-        : `accept this finding as ${md.anatomy} instead (reassign)${hint ? ` — the ${md.anatomy} model is at least as sure here` : ""}`;
+        : `accept this finding as ${md.anatomy} instead (reassign)${hint ? ` — the ${md.anatomy} model or region suggests it` : ""}`;
       b.onclick = () => { b.blur(); accept(md.bit); };
       cls.appendChild(b);
     }
@@ -1459,6 +1557,14 @@ async function main() {
     afterDecision();
   };
   const afterDecision = () => { markUnsaved(); refreshCand(); renderPanel(); fill3d(); drawAll(); };
+  rv.flagger = (c: Cluster) => {
+    const bit = c.anatomy, out: string[] = [];
+    const r = rv.rivals(c)[0];
+    if (r) out.push(`rival:${models[r.slot].anatomy}`);
+    if (c.status === "unset") { const h = touchingOf(c, bit); if (h) out.push(`touches:${h.status === "accepted" ? anatName(h.anatomy) : "rejected"}`); }
+    for (const f of anatFlagsOf(c)) out.push(f.code);
+    return out;
+  };
   /** "Make it <class>": a decided neighbour of the open finding that another class holds becomes the
    *  open finding's class (one undo step: esc, then u). The open finding stays open; a decided one
    *  is closed and reopened around it, so its own undo stays whole. */
@@ -1774,8 +1880,11 @@ async function main() {
     const probs = models.map((md, slot) => ({ md, code: st.sparse[slot].get(i) })).filter((x) => x.code > 0)
       .sort((a, b) => b.code - a.code)
       .map((x) => `${short(x.md.anatomy)} ${fmtP(pLo(x.code))}`);
+    const an = anat ? anatomyAt(anat, i) : null;
+    const anLine = an && (an.name || an.region) ? `<span class="dim">anatomy</span> ${an.name ? escHtml(an.name) : '<span class="dim">—</span>'}` +
+      `${an.region ? ` <span class="dim">· ${escHtml(an.region)} region</span>` : ""}\n` : "";
     return `<span class="dim">ijk</span> ${ijk.join(", ")}  <span class="dim">HU</span> ${Math.round(halfToFloat(ctHalf[i]))}\n` +
-      (tab === "ct" ? "" : `${what}\n`) +
+      (tab === "ct" ? "" : `${what}\n`) + anLine +
       `<span class="dim">p</span> ${probs.length ? probs.join(" · ") : `<span class="dim">&lt; ${fmtP(SLIDER_LO_P)} for every model</span>`}`;
   };
 
@@ -2589,6 +2698,7 @@ async function main() {
           reassigned_out: mine.filter((c) => c.status === "accepted" && c.anatomy !== bit).length,
           reassigned_in: mine.filter((c) => c.status === "accepted" && c.anatomy === bit && c.model >= 0 && c.model !== slot).length,
           unset: pg.unset, hidden_small: rv.unset(slot).hidden,
+          anatomy: anat ? { tool: anat.doc.tool, version: anat.doc.version, created_at: anat.doc.created_at, rules: anat.doc.regions.rules } : null,
           case: caseSummary(),
         },
         rulers: rulersOut,
@@ -2713,6 +2823,13 @@ async function main() {
     labels.showRejected = (e.target as HTMLInputElement).checked; labels.writePalette();
     st.log("layer", { rejected: labels.showRejected }); (e.target as HTMLElement).blur(); drawAll();
   };
+  ($("show-anat") as HTMLInputElement).onchange = (e) => setShowAnat((e.target as HTMLInputElement).checked);
+  ($("anat-alpha") as HTMLInputElement).value = String(anatAlpha);
+  ($("anat-alpha") as HTMLInputElement).oninput = (e) => {
+    anatAlpha = +(e.target as HTMLInputElement).value;
+    try { localStorage.setItem("lnqa.anatAlpha", String(anatAlpha)); } catch { /* storage blocked */ }
+    drawAll();
+  };
   ($("show-others") as HTMLInputElement).onchange = (e) => {
     showOthers = (e.target as HTMLInputElement).checked;
     st.log("layer", { others: showOthers }); (e.target as HTMLElement).blur();
@@ -2775,6 +2892,16 @@ async function main() {
   }
   // saves kept in this browser (the previous case's Save & next): sent now, in the background
   setTimeout(() => { sendKept(); }, 0);
+  // the anatomy, when this case has it (never holds the page up)
+  renderAnatState();
+  setTimeout(async () => {
+    anat = await loadAnatomy(authFetch, `${cfg.payloadBase}/${caseId}`, st.dims, (name) => { const s2 = models.findIndex((m) => m.anatomy === name); return s2 >= 0 ? models[s2].bit : -1; },
+      (m) => console.info(m));
+    anatState = anat ? "ok" : "none";
+    anatStamp++;
+    st.log("anatomy", anat ? { tool: anat.doc.tool, version: anat.doc.version } : { none: true });
+    renderAnatState(); renderPanel(); drawAll();
+  }, 0);
   const loadedMsg = `${st.dims.join("×")} · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s` +
     (fromCopy ? " · opened from this browser's copy (not on the server yet)" : latest ? " · resumed" : "") + (oldSaves && !latest ? " · an earlier tool's saves are not loaded" : "");
   // prepare the NEXT case in the background so "Save & next" opens it from disk (one worker, low
@@ -2850,6 +2977,16 @@ async function main() {
     candLoops: (o: Orientation = "axial") => loopsOf(o, candCache, candStamp, candBox, CAND)?.loops.length ?? 0,
     /** Another class's decided clusters touching the open finding (ids), its dashed loops on view o, and a take-over. */
     near: () => nearNow().map((c) => ({ id: c.id, status: c.status, anatomy: c.anatomy, model: c.model, voxels: c.voxels.length })),
+    anatomy: () => ({ state: anatState, tool: anat?.doc.tool ?? null, version: anat?.doc.version ?? null }),
+    anatFlags: (key: string) => { const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : rv.decided.find((x) => x.key === key);
+      return c ? anatFlagsOf(c).map((f) => ({ kind: f.kind, short: f.short, code: f.code, frac: f.frac, suggest: f.suggest ?? null })) : null; },
+    anatLoops: (o: Orientation = "axial") => { drawAll(); return anatOutlineCache[o]?.loops.loops.length ?? 0; },
+    setShowAnat, showAnat: () => showAnat,
+    /** The probe's text at a voxel (as if the mouse were over it). */
+    probeAt: (ijk: Vec3i) => (probeHtml(ijk) ?? "").replace(/<[^>]+>/g, ""),
+    /** Opaque pixels of the anatomy image last drawn in view o (0: none drawn). */
+    anatPixels: (o: Orientation = "axial") => { drawAll(); const c = anatImg[o]?.canvas; if (!c || !showAnat) return 0;
+      const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let q = 3; q < d.length; q += 4) if (d[q]) n++; return n; },
     nearLoops: (o: Orientation = "axial") => { drawAll(); return (nearCache[o]?.parts ?? []).reduce((n, p) => n + p.loops.loops.length, 0); },
     takeOver: (id: number) => { const c = nearNow().find((x) => x.id === id); if (c) takeOver(c); return !!c; },
     rivals: (key: string) => { const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : null;

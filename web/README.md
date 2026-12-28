@@ -275,6 +275,25 @@ the other models at least as sure as the cluster's class model over its voxels (
 - Note: a finding whose basin peak voxel is already decided is not listed again at all, so when
   another group holds a whole node, the rival flag in the earlier step is the only hint.
 
+**Anatomy flags (2026-12-28).** `annotate/anatomy.ts` reads a per-case whole-body segmentation, when
+the case has one: `anatomy.json` (tool, version, label names and categories, region names, grid factor),
+`anat-total.nrrd` (TotalSegmentator 2.18.0 `total`, uint8 on the CT's grid; it infers at 1.5 mm) and
+`anat-regions.nrrd` (coarse, ~4 mm: 1 axillary, 2 mediastinal, 3 abdominopelvic, 4 inguinal, by rules).
+They come from SlicerLNQ-Chronicler `bin/segmentator.sh` (a Js2 GPU instance) and `ops/segmentator/ts_runner.py`,
+which writes them into the served payload folder a case at a time, plus `anatomy-index.json` (the worklist's
+**anatomy ✓**). The page loads them after the case opens (never holding it up; 404 = "not available yet").
+- **Region flag**: ≥ 50 % of a finding in another group's region; the editor names it and marks that button.
+- **Overlap flag**: ≥ 30 % of a finding inside a structure that is not a node, counting only voxels whose six
+  neighbours share the label (the 1.5 mm rim is uncertain); that structure is outlined, dotted cyan.
+- Display → **anatomy** (+ opacity) draws the labels in the slice views (one image per slice in the slice plane,
+  colours by category, `anatomyColors`); the probe names the structure and region under the mouse either way.
+- Each decision keeps the flags it was shown (`flags`: `rival:`, `touches:`, `region:`, `in:`); the
+  anatomy source is in each save's review summary. `web/test/anatomy-report.ts` counts the flags over every case
+  that has anatomy.
+
+    deno run -A --no-check web/test/annotate-anatomy.ts http://localhost:8792 --case MED_LYMPH_007 --none MED_LYMPH_090
+    deno run -A --no-check web/test/anatomy-report.ts [--p 0.5] [--json OUT]
+
 **Reader studies (2026-12-25).** `config.readers[user] = {label, projects}` gives a reader projects
 of their own. A signed-in user listed there saves into those projects instead of the main round's,
 so a second reader's chains never mix with the main annotator's.
@@ -297,8 +316,7 @@ confidence (shift+1..5). The **Decisions** tab lists them in the order made, fil
 **Not yet:**
 - Splitting nodes the model fused with no probability dip between them (a shape-based split); the
   basins only split along dips.
-- Landmark-based class suggestion and anatomy-overlap flags from a whole-body segmentation
-  (TotalSegmentator `total`, MOOSE as the cross-check): proposed 2026-12-28, not built.
+- MOOSE as a second anatomy opinion (flag only where both agree), if TotalSegmentator's flags are noisy.
 - Re-import of the earlier tool's practice saves, if they turn out to be worth keeping.
 - Desktop-Slicer load check of the written `.seg.nrrd`/`.mrk.json`.
 - Moving the generic pieces into SlicerLive (Phase C).

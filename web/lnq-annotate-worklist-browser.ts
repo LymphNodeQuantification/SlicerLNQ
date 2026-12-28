@@ -84,6 +84,10 @@ async function main() {
   }
   const index = await (await authFetch(`${cfg.payloadBase}/index.json`)).json() as
     { cases: { case_id: string; anatomy_ml: Record<string, number> }[] };
+  // which cases have anatomy flags yet (the segmentation runs a case at a time; 2026-12-28)
+  const anatIndex = await authFetch(`${cfg.payloadBase}/anatomy-index.json`, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null) as { tool: string; version: string; cases: string[] } | null;
+  const hasAnat = new Set(anatIndex?.cases ?? []);
   const anns = await allWebAnnotations().catch(() => []);
   const projToAnat: Record<string, string> = {};
   for (const [a, p] of Object.entries(cfg.projects)) projToAnat[p.project_id] = a;
@@ -129,7 +133,8 @@ async function main() {
         `<span class="sw" style="background:${ANAT_COLORS[a]}"></span>${a} ${lab}${v2 ? ` v${h!.version}` : ""}</span>`;
     }).join("");
     const ml = ORDER.map((a) => `<span class="sw" style="background:${ANAT_COLORS[a]}"></span>${Math.round(c.anatomy_ml[a] ?? 0)}`).join(" &nbsp;");
-    tr.innerHTML = `<td>${k + 1}</td><td><b>${cid}</b>${old ? ` <span class="muted" title="saved with the earlier version of the tool; not loaded">· earlier save ignored</span>` : ""}</td>
+    const an = hasAnat.has(cid) ? ` <span class="muted" title="anatomy flags available (${anatIndex!.tool} ${anatIndex!.version})">· anatomy ✓</span>` : "";
+    tr.innerHTML = `<td>${k + 1}</td><td><b>${cid}</b>${an}${old ? ` <span class="muted" title="saved with the earlier version of the tool; not loaded">· earlier save ignored</span>` : ""}</td>
       <td>${ml}</td><td>${pills}</td>
       <td>${acc || rej ? `${acc} accepted · ${rej} rejected${moved ? ` · ${moved} moved` : ""}${unset ? ` · <span class="flag">${unset} unset</span>` : ""}` : "—"}</td>
       <td>${confidenceCell(summary)}</td>
