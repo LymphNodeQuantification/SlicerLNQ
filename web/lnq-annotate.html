@@ -3,7 +3,7 @@
 <title>LNQ Annotate</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-  :root { color-scheme: dark; --bg:#0b0e14; --panel:#141a24; --line:#232c3b; --ink:#dfe7f3; --dim:#9fb3d0; --accent:#ffcc33; --warn:#ff8a5c; --bad:#ff6b74; --ok:#7ad992; }
+  :root { color-scheme: dark; --bg:#0b0e14; --panel:#141a24; --line:#232c3b; --ink:#dfe7f3; --dim:#9fb3d0; --accent:#ffcc33; --warn:#ff8a5c; --bad:#ff6b74; --ok:#7ad992; --row:22px; }
   * { box-sizing: border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--ink);
          font:13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow:hidden; }
@@ -136,7 +136,9 @@
   table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
   td { padding:2px 3px; border-bottom:1px solid #1b2230; }
   /* the lists fill what is left (height 0 + grow: their rows never push the Save buttons away) */
-  #clist, #dlist { position:relative; flex:1 1 0; height:0; min-height:110px; overflow-y:auto; overflow-x:hidden; border:1px solid var(--line); border-radius:5px; }
+  /* about 10 rows, growing to about 20, then a scroll bar (Steve, 2026-12-27); on a short window the
+     page gives back room down to 10 rows (fitList), so the Case section's Save stays in view */
+  #clist, #dlist { position:relative; flex:0 0 auto; min-height:calc(10 * var(--row)); max-height:calc(20 * var(--row)); overflow-y:auto; overflow-x:hidden; border:1px solid var(--line); border-radius:5px; }
   #clist tr, #dlist tr { cursor:pointer; }
   #clist td, #dlist td { white-space:nowrap; }
   #clist tr:hover, #dlist tr:hover { background:#1b2433; }
@@ -180,12 +182,17 @@
   #save-bar.on { visibility:visible; }
   #save-bar > div { height:100%; width:0; background:var(--accent); transition:width .15s; }
   #next-state { margin-top:3px; min-height:15px; }
+  #bg-save { min-height:15px; }
+  #save-alert { position:fixed; top:8px; left:50%; transform:translateX(-50%); z-index:50; max-width:min(720px, calc(100vw - 32px));
+    background:#5a1a20; color:#ffe3e6; border:1px solid #ff6b74; border-radius:6px; padding:8px 12px; font-size:13px; box-shadow:0 4px 16px #0008; }
+  #save-alert button { margin-left:6px; }
   #toast { position:fixed; left:50%; top:52px; transform:translateX(-50%); background:#22304a; border:1px solid #3b4f78;
            padding:6px 14px; border-radius:6px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:10; }
   #toast.show { opacity:1; }
   footer { flex:none; padding:5px 14px; border-top:1px solid var(--line); color:var(--dim); font-size:11px; }
 </style>
 
+<div id="save-alert" role="alert" hidden></div>
 <header>
   <h1>LNQ Annotate</h1>
   <span id="dev">DEV · lnq-dev</span>
@@ -320,13 +327,14 @@
       </div>
       <div id="save-bar"><div></div></div>
       <div id="next-state" class="muted"></div>
+      <div id="bg-save" class="muted"></div>
     </section>
   </aside>
 </main>
 <div id="toast"></div>
 
 <footer>
-  <kbd>[</kbd><kbd>]</kbd> step · <kbd>n</kbd><kbd>p</kbd> next / prev unset finding · <kbd>⏎</kbd> accept · <kbd>r</kbd> reject · <kbd>1</kbd>–<kbd>4</kbd> accept as that class ·
+  <kbd>[</kbd><kbd>]</kbd> step · <kbd>n</kbd><kbd>p</kbd> next / prev unset finding · <kbd>⏎</kbd> accept · <kbd>1</kbd>–<kbd>5</kbd> accept with that confidence · <kbd>r</kbd> reject ·
   <kbd>b</kbd> paint · <kbd>e</kbd> erase · <kbd>esc</kbd> back · <kbd>u</kbd> undo · <kbd>↑</kbd><kbd>↓</kbd> findings (CT tab: slice) · <kbd>⇧↑</kbd><kbd>⇧↓</kbd> slice · <kbd>←</kbd><kbd>→</kbd> threshold · <kbd>space</kbd> overlays · <kbd>o</kbd> outline ·
   <kbd>c</kbd> ruler · <kbd>z</kbd> zoom · <b>shift+move</b> jump · <b>double-click</b> enlarge · <kbd>s</kbd> save · <kbd>?</kbd> help
 </footer>

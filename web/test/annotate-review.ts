@@ -128,13 +128,22 @@ check(decided.length === 2 && decided[1].status === "rejected", "r rejects the o
 check(await ev(`(() => { const c = ${L}.rv.decided[1]; return [...c.voxels].every((i) => (${L}.st.seg[i] & 0x4f) === 0x40); })()`), "a rejected cluster's voxels are REJ only");
 rows = await ev(`${L}.rows()`);
 check(rows.filter((r) => r.status === "rejected").length === 1, "the list shows it as rejected");
-// 4: accept as inguinal (or 1 when this IS inguinal): the voxels change class at once
+// 3 (no shift): accept with confidence 3, then the next finding opens (Steve, 2026-12-27)
+e = await ev(`${L}.edit()`);
+await key("3");
+decided = await ev(`${L}.rv.decided.map((c) => ({ id: c.id, status: c.status, anatomy: c.anatomy, confidence: c.confidence, key: c.key }))`);
+const k3 = decided[decided.length - 1];
+check(decided.length === 3 && k3.status === "accepted" && k3.anatomy === bit && k3.confidence === 3, "3 accepts the open finding in its own class with confidence 3");
+const e3 = await ev(`${L}.edit()`);
+check(!!e3 && e3.key !== e.key && e3.status === "unset", "…and the next unset finding opens");
+// the editor's class button: accept as inguinal (or axillary when this IS inguinal): the voxels change class at once
 const other = bit === 3 ? 0 : 3;
 e = await ev(`${L}.edit()`);
-await key(String(other + 1));
+await ev(`document.querySelectorAll("#e-class button")[${other}].click()`);
+await sleep(200);
 decided = await ev(`${L}.rv.decided.map((c) => ({ id: c.id, status: c.status, anatomy: c.anatomy, model: c.model }))`);
 const re = decided[decided.length - 1];
-check(re.status === "accepted" && re.anatomy === other, `${other + 1} accepts it as anatomy ${other}`);
+check(re.status === "accepted" && re.anatomy === other, `its class button accepts it as anatomy ${other}`);
 check(await ev(`(() => { const c = ${L}.rv.decided.at(-1); return [...c.voxels].every((i) => (${L}.st.seg[i] & 0x0f) === ${1 << other}); })()`), "its voxels are in the other class at once (reassign bug)");
 rows = await ev(`${L}.rows()`);
 check(rows.some((r) => r.status === "accepted" && r.anatomy === other), "this tab lists it as moved to the other class");
@@ -145,7 +154,7 @@ await ev(`${L}.setTab(${bit})`); await sleep(300);
 await key("Escape");
 check(!(await ev(`${L}.edit()`)), "Esc closes the open cluster without deciding");
 await key("u");
-check((await ev(`${L}.rv.decided.length`)) === 2, "u undoes the last decision");
+check((await ev(`${L}.rv.decided.length`)) === 3, "u undoes the last decision");
 check(await ev(`(() => { const c = ${L}.rows().find((r) => r.status === "unset"); return !!c; })()`), "it is unset again");
 // the local threshold, and u inside the cluster
 await key("n");
@@ -170,15 +179,22 @@ await key("Escape");
 check(await ev(`${L}.brush()`) === "none" && !!(await ev(`${L}.edit()`)), "Esc stops the brush, the cluster stays open");
 await key("Escape");
 check(!(await ev(`${L}.edit()`)), "Esc again closes it");
-check((await ev(`${L}.rv.decided.length`)) === 2 && (await ev(`${L}.rows()`)).some((r: { key: string; status: string }) => r.key === e.key && r.status === "unset"),
+check((await ev(`${L}.rv.decided.length`)) === 3 && (await ev(`${L}.rows()`)).some((r: { key: string; status: string }) => r.key === e.key && r.status === "unset"),
   "the undecided changes are dropped");
-// a click on probability that no cluster covers: an added cluster
+// a click on probability below the threshold: on a listed finding's rim (its basin) it opens that
+// finding with its local threshold lowered to take the click in; elsewhere it adds a finding there
 const spot = await ev(`(() => { const st = ${L}.st, m = st.slotOf(${bit}), sp = st.sparse[m], thr = ${L}.rv.thr[m];
   for (let k = 0; k < sp.n; k += 7) { const i = sp.idx[k]; if (sp.code[k] > thr - 9000 && sp.code[k] < thr - 3000 && !(st.seg[i] & 0xdf)) return st.ijkOf(i); } return null; })()`);
 if (spot) {
+  const keys0 = (await ev(`${L}.rows()`) as { key: string }[]).map((r) => r.key);
   await ev(`${L}.clickIjk(${JSON.stringify(spot)})`); await sleep(300);
   e = await ev(`${L}.edit()`);
-  check(!!e && e.key.startsWith("added:") && e.voxels > 0, `a click below the threshold adds a cluster there (${e?.voxels} voxels)`);
+  const thrNow = await ev(`${L}.rv.thr[${L}.st.slotOf(${bit})]`);
+  // (the click snaps to the strongest voxel within 3 mm: beside a finding, that is the finding itself)
+  const listed = !!e && keys0.includes(e.key);
+  check(!!e && e.voxels > 0 && (e.key.startsWith("added:") || listed),
+    listed ? `a click on a listed finding's basin opens that finding (${e.code < thrNow ? "its local threshold lowered to take the click in" : "the click snapped into it"}; ${e.voxels} voxels)`
+      : `a click below the threshold adds a finding there (${e?.voxels} voxels)`);
   await key("Escape");
 } else console.log("SKIP no probability below the threshold outside clusters");
 // Accept the rest, then Mark complete

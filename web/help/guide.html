@@ -46,8 +46,11 @@
 <h2 id="about">1 · What you are doing</h2>
 <p>Four LNQ models have looked at every CT in the worklist, one per lymph-node group:</p>
 <p><span class="sw ax"></span> axillary &nbsp; <span class="sw med"></span> mediastinal &nbsp; <span class="sw abd"></span> abdominopelvic &nbsp; <span class="sw ing"></span> inguinal</p>
-<p>Each model gives a probability at every voxel. Above a threshold, its probability forms <b>findings</b>: connected
-regions, usually one node, sometimes several confluent nodes that touch (they come as one finding, and that is fine).
+<p>Each model gives a probability at every voxel. Above a threshold, its probability forms <b>findings</b>: one per
+peak of the probability, usually one node each. Nodes that touch only where the probability dips between them are kept
+apart, split along the dip, so lowering the threshold makes findings bigger and adds new ones but never merges two.
+Nodes the model fused into one blob, with no dip between them, stay one finding (that is fine: decide it as a whole, or
+fix its extent).
 For each model, in its own step, you go down the list of its findings and decide each one:</p>
 <ul>
   <li><b>Accept</b> it: it is a lymph node (or nodes) of this group.</li>
@@ -173,13 +176,16 @@ between the steps at any time; nothing locks.</p>
 <h3>Setting the global threshold</h3>
 <p>It starts at p ≥ 0.5, close to what the model would output by itself. Drag it <b>right</b> (higher) until the
 smallest findings at the bottom of the list still look like plausible nodes, and <b>left</b> (lower) to look for
-fainter nodes the model nearly missed. A lower threshold makes every finding bigger and can merge neighbours. Each
-model keeps its own threshold, and it is saved with the case.</p>
+fainter nodes the model nearly missed. A lower threshold makes findings bigger and lists new, fainter ones; it never
+merges two: where two findings meet, each keeps its side of the probability valley between them, and each is outlined
+on its own. The list only grows as you lower it. Each model keeps its own threshold, and it is saved with the case.</p>
+<p>Just after a case opens, each model's steps show <b>…</b> for a few seconds while its touching findings are
+separated (longer for a model with very many voxels); you can read the CT meanwhile.</p>
 <p><b>From the keyboard:</b> <kbd>→</kbd> raises it and <kbd>←</kbd> lowers it, a tenth of a decade per press
 (… 0.25, 0.32, 0.4, 0.5, 0.63 …); hold the key to keep going. A good way to set it: click the first row, go down the
 list with <kbd>↓</kbd> (the views jump to each finding) and up with <kbd>↑</kbd>, and move the threshold with
 <kbd>←</kbd> <kbd>→</kbd> as you look. If the open finding drops out of the list (the threshold passed its peak), it
-closes; if it grows or merges with a neighbour, it stays open at its new extent.</p>
+closes; otherwise it stays open at its new extent.</p>
 
 <h3 id="mosaic">The mosaic: every finding at once</h3>
 <p>Beside the global threshold, <b>Ax</b>, <b>Sag</b> and <b>Cor</b> replace the views with a <b>mosaic</b>: one tile
@@ -188,7 +194,7 @@ Each tile is labelled with its place in the list, its decision, volume and peak 
 outlined boldly, the model's other findings thinly. The button again (or <kbd>esc</kbd>) brings the views back.</p>
 <ul>
   <li><b>Drag the global threshold with the mosaic on</b> to see what it does to every finding side by side: which grow
-    into neighbouring tissue (they need a threshold of their own), which merge, which vanish, and which are not nodes at
+    into neighbouring tissue (they need a threshold of their own), which vanish, and which are not nodes at
     all. While you drag, the tiles keep their places (new ones are added at the end); when you let go they take the
     list's order again.</li>
   <li><b>Scroll, zoom and pan in any tile</b> (wheel or left-drag, <kbd>⌘</kbd>+wheel or right-drag, <kbd>shift</kbd>+drag)
@@ -209,15 +215,16 @@ outlined boldly, the model's other findings thinly. The button again (or <kbd>es
   <li><b>Look at it</b> in all three views, scrolling through it. <kbd>space</kbd> hides the overlays to see the CT itself.</li>
   <li><b>Decide</b>:
     <ul>
-      <li>a lymph node of this group: <b>Accept</b> (<kbd>⏎</kbd> Enter, or <kbd>a</kbd>);</li>
+      <li>a lymph node of this group: <b>Accept</b>. <kbd>1</kbd> … <kbd>5</kbd> accepts it <b>with how sure you are</b>
+        (1 = low, 5 = high), the quickest way down a list; <kbd>⏎</kbd> Enter (or <kbd>a</kbd>) accepts it without;</li>
       <li>not a lymph node: <b>Reject: false positive</b> (<kbd>r</kbd>);</li>
-      <li>a node of another group: <kbd>1</kbd>–<kbd>4</kbd> or its button accepts it as that group
-        (1 axillary, 2 mediastinal, 3 abdominopelvic, 4 inguinal).</li>
+      <li>a node of another group: its button under <b>accept as</b> (axillary, mediastinal, abdominopelvic, inguinal).
+        This is rare, so it has no key.</li>
     </ul></li>
-  <li><b>How sure are you?</b> (optional) Before you decide, <kbd>shift</kbd>+<kbd>1</kbd> … <kbd>shift</kbd>+<kbd>5</kbd>, or the
-    <b>confidence</b> buttons: 1 = low, 5 = high. The same number again clears it. Leave it empty when there is nothing to say;
-    it is there so the doubtful decisions can be found again, by you or by whoever checks your reads
-    (<a href="#decisions">the Decisions tab</a>).</li>
+  <li><b>How sure are you?</b> The confidence is optional. <kbd>shift</kbd>+<kbd>1</kbd> … <kbd>shift</kbd>+<kbd>5</kbd>, or the
+    <b>confidence</b> buttons, set it without deciding (before a reject, say); the same number again clears it. Leave it
+    empty when there is nothing to say; it is there so the doubtful decisions can be found again, by you or by whoever
+    checks your reads (<a href="#decisions">the Decisions tab</a>).</li>
   <li>The next unset finding opens by itself. Keep going until the step has none left.</li>
 </ol>
 <p>Every decision also records <b>how long it took</b> (active time since your previous decision, and how long the finding was
@@ -258,15 +265,15 @@ another group shows <b>→ inguinal</b> here and <b>✓ from abd/pelvic</b> in t
 or <b>Reset to unset</b>. <kbd>u</kbd> undoes the last decision. To change only your confidence in a decision, open it, press
 <kbd>shift</kbd>+the number, then the same decision again (<kbd>⏎</kbd>): it keeps its place and its time.</p>
 <div class="note"><p><b>Decided findings are frozen.</b> Moving the threshold afterwards re-forms only the unset ones,
-and a decided finding never merges with a new one. One voxel belongs to at most one group: once accepted, it is out
+and a decided finding never merges with a new one (nor does its rim at a lower threshold come back as a new finding). One voxel belongs to at most one group: once accepted, it is out
 of every other model's findings too.</p></div>
 
 <h2 id="adjust">8 · Adjusting a finding (when it is badly off)</h2>
 <p>Most findings only need a decision. When one's extent is clearly wrong:</p>
 <ul>
   <li><b>Local threshold</b>: drag the slider in the editor until the dashes match the node. Left (lower p) makes
-    it bigger, right smaller. It grows along the model's own probability, so it follows the node's shape. This
-    changes only this finding, not the model's threshold.</li>
+    it bigger, right smaller. It grows along the model's own probability, so it follows the node's shape, and it
+    stays on its own side of any finding it touches. This changes only this finding, not the model's threshold.</li>
   <li><b>Paint and erase</b>: press <kbd>b</kbd> (paint) or <kbd>e</kbd> (erase) and drag in any view. <b>Disc</b>
     paints on the slice you see; <b>Sphere</b> reaches the neighbouring slices too. The outline under the mouse shows
     the brush; its size is the slider next to it (1–12 mm). Press <kbd>b</kbd> / <kbd>e</kbd> again, or <kbd>esc</kbd>, to stop.</li>
@@ -313,9 +320,14 @@ then Accept. Either way it joins the list.</p>
   <li><b>Mark complete</b> becomes available when the tab has nothing unset. Lowering the threshold later can list new
     findings; the anatomy is then no longer complete until you decide them.</li>
   <li>Step <b>6: Finish</b> sums up the case per group and marks every finished one complete.</li>
-  <li>Add a note if useful, then <b>Save &amp; next</b> (at step 6, <b>Next</b> under the steps does the same). The button
-    counts the save's steps as they finish, with a bar under it, then opens the next case. The line under the buttons says how
-    far the next case's preparation is; <b>ready ✓</b> means it opens at once.</li>
+  <li>Add a note if useful, then <b>Save &amp; next</b> (at step 6, <b>Next</b> under the steps does the same). The save
+    is kept in this browser and the next case opens at once; its page sends the save while it opens, and the line under the
+    buttons says <b>saved ✓</b> when the server has it. <b>Save</b> (<kbd>s</kbd>) sends it there and then, counting its steps
+    on the button. The line under the buttons also says how far the next case's preparation is; <b>ready ✓</b> means it
+    opens at once.</li>
+  <li><b>If a save cannot be sent</b> (the connection or the server is down), a red alert says so. The save is
+    <b>kept in this browser</b> and sent again by itself: each time a case or the worklist opens, or now with <b>Retry</b>.
+    A case whose latest save has not reached the server opens from the browser's copy, and says so.</li>
 </ul>
 <figure class="shot side" data-shot="finish" data-margin="0 0 260 0" data-fs="15">
   <div class="frame"><img src="shots/finish.webp" alt="The Finish tab, Display options and the Case section" width="323" height="699"></div>
@@ -438,6 +450,12 @@ The <b>Rulers</b> list is folded away under the panel until you click its name (
     there: the middle slices come first, and a yellow <b>CT arriving</b> note counts the rest in (slices not in yet are black), so
     you can start reading at once. While you work, the <b>next</b> case is downloaded and prepared in the background; the line
     under <b>Save &amp; next</b> shows how far it is, and once it says <b>ready ✓</b> the next case opens in about a second.</td></tr>
+  <tr><td>A red "Save of … failed" alert</td><td>The save did not reach the server. It is kept in this browser (in this
+    browser profile, on this computer) and sent again by itself; <b>Retry now</b> tries at once. Don't clear the browser's
+    site data until it has gone through.</td></tr>
+  <tr><td>A step shows <b>…</b></td><td>Its touching findings are still being separated, a few seconds after a case
+    opens. Read the CT meanwhile.</td></tr>
+  <tr><td>A drag in a view seems stuck</td><td>Click anywhere: any click, or moving with no button down, ends it.</td></tr>
   <tr><td>Keys do nothing</td><td>A text box has the cursor (the notes, or the smallest-listed box). Press <kbd>esc</kbd> or click on a view first.</td></tr>
   <tr><td>"Accept, reject or go Back first"</td><td>The open finding has changes (painting, a threshold move) and you switched
     tab, used ✓ / ✗ on another row, or clicked where a new finding would start. Decide it, or press <kbd>esc</kbd> to drop them. (Picking another finding from the list just drops them.)</td></tr>

@@ -1,10 +1,13 @@
 /** The v2 per-model review on a synthetic case: clustersAt against a dense 26-connected BFS, the
- *  size floor, decisions (accept / reject / reassign / reset / lift), undo, Accept the rest, the
- *  saved form, and the cluster edit (local threshold, paint, erase). */
+ *  basins (findings that touch stay apart; the count only grows as the threshold falls), the size
+ *  floor, decisions (accept / reject / reassign / reset / lift), undo, Accept the rest, the saved
+ *  form, and the cluster edit (local threshold, paint, erase). */
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import { CaseState, CAND, DECIDED, type Meta, PREVIEW, REJ, type Vec3i } from "../../annotate/case-state.ts";
 import { SparseCodes } from "../../annotate/residual.ts";
 import { ClusterEdit, fromRuns, Review, toRuns } from "../../annotate/review.ts";
+import { buildBasins, findingsAt } from "../../annotate/basins.ts";
+import { nrrdFromRuns, rejectedHeader, rejectedNrrd, segHeader, segNrrd } from "../../annotate/writers.ts";
 import { codeOf } from "../../annotate/quant.ts";
 
 const DIMS: Vec3i = [40, 30, 20];
@@ -45,6 +48,12 @@ function codes(p: Float32Array): Uint16Array {
 }
 function state(fields: Float32Array[]): CaseState {
   return new CaseState(meta(fields.length), new Uint8Array(N), fields.map((f) => SparseCodes.fromDense(codes(f))));
+}
+/** A review with its basins built (the page builds them in a worker). */
+function review(st: CaseState, user: string): Review {
+  const rv = new Review(st, user);
+  rv.buildBasinsNow();
+  return rv;
 }
 
 /** Dense reference: 26-connected components of (code >= c && not decided), sizes sorted. */
@@ -92,19 +101,23 @@ Deno.test("clustersAt == dense 26-connected BFS on random fields (with decided v
   }
 });
 
-Deno.test("threshold, floor, merge, and a decided cluster never merges", () => {
+Deno.test("threshold, floor; findings that touch stay apart; a decided one's rim is not a new finding", () => {
   const st = state([synthetic()]);
-  const rv = new Review(st, "tester");
+  const rv = review(st, "tester");
   rv.floorMl = 0.065;                          // 65 voxels at 1 mm
   rv.thr[0] = codeOf(0.5);
   let t = rv.unset(0);
   assertEquals(t.list.length, 2, "two balls at p 0.5");
   assertEquals(t.hidden, 2, "the speck and the corner pair are below the floor");
+  const keys = t.list.map((c) => c.key).sort();
   rv.thr[0] = codeOf(0.05);
   t = rv.unset(0);
-  assertEquals(t.list.length, 1, "the bridge joins them at p 0.05");
-  const merged = t.list[0].voxels.length;
-  // accept A at p 0.5, then the p 0.05 cluster is B + bridge only
+  assertEquals(t.list.length, 2, "the p 0.1 bridge does NOT join them: they are split along it");
+  assertEquals(t.list.map((c) => c.key).sort(), keys, "each keeps its key at every threshold");
+  const total = t.list[0].voxels.length + t.list[1].voxels.length;
+  assertEquals([total], denseSizes(st, 0, codeOf(0.05)).slice(0, 1), "together they are the old merged component");
+  const A05 = t.list.find((c) => c.key === rv.unset(0).list[0].key)!;
+  // accept A at p 0.5: at p 0.05 only B's finding is listed (A's rim is not proposed again)
   rv.thr[0] = codeOf(0.5);
   const A = rv.unset(0).list[0];
   const dA = rv.decide(A, A.voxels, "accepted", 0)!;
@@ -113,16 +126,89 @@ Deno.test("threshold, floor, merge, and a decided cluster never merges", () => {
   rv.thr[0] = codeOf(0.05);
   t = rv.unset(0);
   assertEquals(t.list.length, 1);
-  assertEquals(t.list[0].voxels.length, merged - A.voxels.length, "decided voxels left out");
+  assert(t.list[0].key !== A.key, "the one left is B");
   // undo brings A back as unset
   st.undoLast();
   assertEquals(rv.decided.length, 0);
-  assertEquals(rv.unset(0).list[0].voxels.length, merged);
+  assertEquals(rv.unset(0).list.length, 2);
+  assert(A05.voxels.length > A.voxels.length, "A at p 0.05 is bigger than at p 0.5");
+});
+
+Deno.test("basins: on random fields the count never drops as the threshold falls; listed + hidden; ascending", () => {
+  let s = 11;
+  const rnd = () => { s = (s * 1103515245 + 12345) >>> 0; return (s >>> 8) / 16777216; };
+  for (let trial = 0; trial < 4; trial++) {
+    // smooth-ish blobs: random balls of random strength
+    const p = new Float32Array(N);
+    for (let b = 0; b < 25; b++) {
+      const cx = rnd() * DIMS[0], cy = rnd() * DIMS[1], cz = rnd() * DIMS[2], r = 1.5 + rnd() * 5, pk = 10 ** (-5 * rnd());
+      for (let z = 0; z < DIMS[2]; z++) for (let y = 0; y < DIMS[1]; y++) for (let x = 0; x < DIMS[0]; x++) {
+        const d = Math.hypot(x - cx, y - cy, z - cz);
+        if (d < 2 * r) p[idx(x, y, z)] = Math.max(p[idx(x, y, z)], pk * Math.exp(-d * d / (r * r)));
+      }
+    }
+    const st = state([p]);
+    st.sparse[0].indexRows(DIMS);
+    const B = buildBasins(st.sparse[0], DIMS, 20);
+    let prev = -1;
+    for (let e = 0; e >= -6; e -= 0.1) {
+      const c = codeOf(10 ** e);
+      const r = findingsAt(B, st.sparse[0], st.seg, DIMS, c, 20);
+      assert(r.list.length >= prev, `trial ${trial}: ${r.list.length} findings at p 1e${e.toFixed(1)} after ${prev}`);
+      prev = r.list.length;
+      const all = findingsAt(B, st.sparse[0], st.seg, DIMS, c, 1);
+      assertEquals(r.list.length + r.hidden, all.list.length, "floor: listed + hidden = all");
+      let n = 0;
+      for (const f of all.list) {
+        n += f.voxels.length;
+        for (let k = 1; k < f.voxels.length; k++) assert(f.voxels[k] > f.voxels[k - 1], "ascending voxels");
+      }
+      assertEquals(n, all.entries, "every voxel >= c is in exactly one finding");
+    }
+  }
+});
+
+Deno.test("basins: a shallow dip keeps one node; seams part the outlines; the local threshold stays in its basin", () => {
+  // one ball with a 2 % dip across its middle: one finding, not two
+  const p = new Float32Array(N);
+  for (let z = 0; z < DIMS[2]; z++) for (let y = 0; y < DIMS[1]; y++) for (let x = 0; x < DIMS[0]; x++) {
+    const d = Math.hypot(x - 20, y - 15, z - 10);
+    if (d <= 6) p[idx(x, y, z)] = (x === 20 ? 0.97 : 0.99) * (1 - 0.02 * d / 6);
+  }
+  let st = state([p]);
+  let rv = review(st, "t");
+  rv.thr[0] = codeOf(0.5);
+  assertEquals(rv.unset(0).list.length, 1, "a wobble inside a node does not split it");
+
+  // the two balls: their finding voxels at p 0.05 touch, and one of them leaves its seam out of CAND
+  st = state([synthetic()]);
+  rv = review(st, "t");
+  rv.thr[0] = codeOf(0.05);
+  const [A, B] = rv.unset(0).list;
+  rv.showCand(0);
+  const seams = (A.seam?.length ?? 0) + (B.seam?.length ?? 0);
+  assert(seams > 0, "they touch along the bridge");
+  for (const c of [A, B]) for (const i of c.seam ?? []) assert(!(st.seg[i] & CAND), "seam voxels are not CAND");
+  // a click on a seam voxel still finds its finding
+  const sv = (A.seam?.length ? A.seam : B.seam)![0];
+  assert(rv.clusterAt(sv, 0) !== null, "a seam voxel belongs to a finding");
+  // the editor's local threshold: lowering it grows A inside its basin, never into B's peak
+  rv.thr[0] = codeOf(0.5);
+  const A5 = rv.unset(0).list[0], B5 = rv.unset(0).list[1];
+  const ed = new ClusterEdit(st, A5, null, rv.grower(A5));
+  assert(ed.setThreshold(codeOf(0.05)), "regrow lower");
+  const v = ed.voxels();
+  assert(v.length > A5.voxels.length, "bigger at p 0.05");
+  assert(!v.includes(B5.peakIdx), "but not into B");
+  ed.close();
+  // a click on A's rim (below the global threshold) finds A
+  const rim = [...A.voxels].find((i) => st.sparse[0].get(i) < codeOf(0.5))!;
+  assertEquals(rv.unsetBasinAt(0, rim, codeOf(0.05))?.key, A5.key);
 });
 
 Deno.test("reject, reassign, reset, lift + re-decide, undo, Accept the rest, CAND", () => {
   const st = state([synthetic(), synthetic()]);
-  const rv = new Review(st, "tester");
+  const rv = review(st, "tester");
   const [A, B] = rv.unset(0).list;
   rv.showCand(0);
   for (const i of A.voxels) assert(st.seg[i] & CAND, "CAND on unset");
@@ -167,14 +253,14 @@ Deno.test("reject, reassign, reset, lift + re-decide, undo, Accept the rest, CAN
 
 Deno.test("saved form round-trips", () => {
   const st = state([synthetic()]);
-  const rv = new Review(st, "tester");
+  const rv = review(st, "tester");
   rv.thr[0] = codeOf(0.3);
   const [A, B] = rv.unset(0).list;
   rv.decide(A, A.voxels, "accepted", 0);
   rv.decide(B, B.voxels, "rejected", 0);
   const doc = JSON.parse(JSON.stringify(rv.serialize()));
   const st2 = state([synthetic()]);
-  const rv2 = new Review(st2, "tester");
+  const rv2 = review(st2, "tester");
   rv2.restore(doc);
   assertEquals(st2.seg, st.seg, "bits restored exactly");
   assertEquals(rv2.thr[0], codeOf(0.3));
@@ -186,7 +272,7 @@ Deno.test("saved form round-trips", () => {
 
 Deno.test("cluster edit: local threshold, paint, erase, its own undo", () => {
   const st = state([synthetic()]);
-  const rv = new Review(st, "tester");
+  const rv = review(st, "tester");
   rv.thr[0] = codeOf(0.5);
   const A = rv.unset(0).list[0];
   const ed = new ClusterEdit(st, A, null);
@@ -234,7 +320,7 @@ Deno.test("decisions record their time, confidence, history; checks agree; all r
   let now = 2_000_000;
   st.clock = () => now;
   st.log("open");
-  const reader = new Review(st, "reader");
+  const reader = review(st, "reader");
   const [A, B] = reader.unset(0).list;
   now += 12_000; st.log("open-cluster");
   now += 3_000;
@@ -256,7 +342,7 @@ Deno.test("decisions record their time, confidence, history; checks agree; all r
   now += 600_000;
   st2.clock = () => now;
   st2.log("open");
-  const expert = new Review(st2, "expert");
+  const expert = review(st2, "expert");
   expert.restore(doc);
   const ra = expert.decided.find((c) => c.id === a.id)!, rb = expert.decided.find((c) => c.id === b.id)!;
   assertEquals([ra.confidence, ra.timeS, ra.openS, ra.by], [2, 15, 3, "reader"], "restored as saved");
@@ -286,7 +372,7 @@ Deno.test("decisions record their time, confidence, history; checks agree; all r
   expert.check(expert.decided.find((c) => c.id === a.id)!, { confidence: 4 });
   const doc2 = JSON.parse(JSON.stringify(expert.serialize()));
   const st3 = state([synthetic(), synthetic()]);
-  const again = new Review(st3, "someone");
+  const again = review(st3, "someone");
   again.restore(doc2);
   const strip = (cs: typeof expert.decided) => cs.map(({ voxels: _v, ...c }) => c).sort((x, y) => x.id - y.id);
   assertEquals(strip(again.decided), strip(expert.decided));
@@ -298,10 +384,35 @@ Deno.test("Accept the rest shares its time among its decisions", () => {
   let now = 3_000_000;
   st.clock = () => now;
   st.log("open");
-  const rv = new Review(st, "reader");
+  const rv = review(st, "reader");
   rv.thr[0] = codeOf(0.5);
   const n = rv.unset(0).list.length;
   now += 20_000;
   assertEquals(rv.acceptAll(0), n);
   for (const c of rv.decided) assertEquals([c.bulk, c.confidence, c.timeS], [true, null, Math.round(200 / n) / 10]);
+});
+
+Deno.test("a save's labels as runs: the same voxels as the dense masks, and the same .seg.nrrd", async () => {
+  const st = state([synthetic(), synthetic()]);
+  const rv = review(st, "t");
+  rv.thr[0] = codeOf(0.3);
+  const [A, B] = rv.unset(0).list;
+  rv.decide(A, A.voxels, "accepted", 1);
+  rv.decide(B, B.voxels, "rejected", 0);
+  const m = st.maskRuns();
+  const expand = (runs: number[]) => { const d = new Uint8Array(N); for (let q = 0; q < runs.length; q += 2) d.fill(1, runs[q], runs[q] + runs[q + 1]); return d; };
+  const b1 = st.binary(1);
+  assertEquals(expand(m[1].runs), b1.data, "anatomy 1");
+  assertEquals([m[1].count, m[1].lo, m[1].hi], [b1.count, b1.lo, b1.hi], "its count and box");
+  assertEquals(m[0].count, 0, "anatomy 0 is empty");
+  assertEquals(expand(m[4].runs), st.rejectedMask()!.data, "rejected");
+  for (let q = 2; q < m[1].runs.length; q += 2) assert(m[1].runs[q] > m[1].runs[q - 2], "runs ascending");
+  const gunzip = async (b: Uint8Array) => new Uint8Array(await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  const split = (b: Uint8Array) => { const k = b.findIndex((_, i) => b[i] === 10 && b[i + 1] === 10) + 2; return [b.slice(0, k), b.slice(k)]; };
+  const dense = await segNrrd(st, 1), viaRuns = await nrrdFromRuns(segHeader(st, 1, m[1].count, m[1].lo, m[1].hi), N, m[1].runs);
+  const [h1, g1] = split(dense.bytes), [h2, g2] = split(viaRuns);
+  assertEquals(h2, h1, "the same header");
+  assertEquals(await gunzip(g2), await gunzip(g1), "the same mask");
+  const rd = (await rejectedNrrd(st))!, rr = await nrrdFromRuns(rejectedHeader(st), N, m[4].runs);
+  assertEquals(await gunzip(split(rr)[1]), await gunzip(split(rd.bytes)[1]), "the same rejected mask");
 });

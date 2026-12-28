@@ -8,7 +8,8 @@
  *      the slices and shown in 3D over the bones while the threshold is dragged; one list with
  *      every cluster's volume and decision. Open one (list, a click in a view or in 3D, n / p):
  *      its local threshold and paint / erase set its extent, then Accept, Reject (a false
- *      positive) or accept as another class (1-4). Nothing is in the label until accepted.
+ *      positive) or accept as another class (its buttons). Keys 1-5 accept the open finding with
+ *      that confidence and go on to the next. Nothing is in the label until accepted.
  *   3. Finish   every anatomy with nothing unset can be marked complete.
  *   The six steps (CT, the four models, Finish) are numbered in the side panel, with Next under
  *   them. A mosaic (Ax / Sag / Cor beside the global threshold) shows every listed finding side by
@@ -30,18 +31,21 @@ import { createCtTextureFromHalf, LabelTexture, takeChangedBox } from "./annotat
 import { halfToFloat } from "./annotate/half.ts";
 import { openCase, type PrefetchState, prefetchCase, pruneCache } from "./annotate/prep-client.ts";
 import { codeOf, codeToSlider, fmtP, pLo, SCALE, sliderToCode } from "./annotate/quant.ts";
-import { markupsJson, rejectedNrrd, segNrrd, sha256Hex } from "./annotate/writers.ts";
-import { type AnnotateConfig, applyReader, getDoc, headAnnotation, keepQuery, putAnnotation, putBlob } from "./annotate/chronicle.ts";
+import { markupsJson, rejectedHeader, segHeader } from "./annotate/writers.ts";
+import { type AnnotateConfig, applyReader, getDoc, headAnnotation, keepQuery } from "./annotate/chronicle.ts";
 import { authFetch, authStats, whoAmI } from "./annotate/auth.ts";
 import { maskLoops } from "./annotate/contour.ts";
 import { addedCluster, type Cluster, ClusterEdit, type Lifted, Review, type ReviewDoc, validConfidence } from "./annotate/review.ts";
+import { type Basins, buildBasins, SPLIT_H } from "./annotate/basins.ts";
+import { allJobs, drain, type DrainEvent, type JobAnatomy, type JobBlob, localCopy, outboxAvailable, putJob, type SaveJob, unsent, uploadJob } from "./annotate/outbox.ts";
 import { View3D } from "./annotate/view3d.ts";
 
 const APP_VERSION = "2.0.0";
 const ORIENTS: Orientation[] = ["axial", "coronal", "sagittal"];
 const NORMAL_AXIS: Record<Orientation, 0 | 1 | 2> = { sagittal: 0, coronal: 1, axial: 2 };
 const TICKS = 1000;
-const SLIDER_LO_P = 1e-6;
+/** The sliders' low end: the payload's storage floor (1e-6 today; nothing is stored below it). */
+let SLIDER_LO_P = 1e-6;
 const LARGE_ML = 50;                  // a cluster this big gets a badge (it may be real: a bulky conglomerate)
 /** Left-drag scrolling, in mm of tissue per CSS pixel: the same hand movement crosses the same
  *  anatomy in every view and every scan, whatever its slice spacing or field of view (about twice
@@ -148,9 +152,23 @@ async function main() {
   status("loading case…");
   const meta = await metaP;
   const models = [...meta.models].sort((a, b) => a.bit - b.bit);
+  // a payload built with a lower storage floor (web/worker/annotate_payloads.py --floor) exposes it
+  SLIDER_LO_P = Math.max(1e-8, Math.min(1e-3, +(meta.quant as { storage_floor?: number }).storage_floor! || 1e-6));
   // previously saved review (v2 only: the earlier tool's saves are left alone and not loaded):
   // every anatomy's head, and the newest one's decisions, fetched while the case is prepared
+  // saves kept in this browser (annotate/outbox.ts): this case's unsent ones go first, so what loads
+  // is the newest; when the server cannot take them, the case opens from the browser's copy
+  const outboxP = canWrite ? outboxAvailable() : Promise.resolve(false);
   const savedP = (async () => {
+    if (await outboxP) {
+      const mine = await unsent(cfg, caseId).catch(() => [] as SaveJob[]);
+      if (mine.length) {
+        status(`sending your last save of ${caseId} first…`);
+        const failed = await drain(cfg, () => {}, caseId).catch(() => mine);
+        const copy = failed.length ? await localCopy(cfg, caseId).catch(() => null) : null;
+        if (copy) return fromLocalCopy(copy);
+      }
+    }
     const heads: (Record<string, unknown> | null)[] = [null, null, null, null];
     await Promise.all(models.map(async (md) => {
       const proj = cfg.projects[md.anatomy];
@@ -169,6 +187,19 @@ async function main() {
     return { heads, isV2, latest, doc, error };
   })();
   savedP.catch(() => {});
+  /** The saved-work shape from a save that only this browser has (the server did not take it). */
+  function fromLocalCopy(j: SaveJob) {
+    const rb = j.blobs.find((b) => b.key === j.review);
+    const doc = rb ? JSON.parse(new TextDecoder().decode(rb.bytes)) as ReviewDoc : null;
+    const v2 = { review: { schema: 2 } };
+    const heads = models.map((md) => (md.anatomy in j.complete ? { ...v2, complete: j.complete[md.anatomy] } : null)) as (Record<string, unknown> | null)[];
+    const byBit: (Record<string, unknown> | null)[] = [null, null, null, null];
+    models.forEach((md, k) => { byBit[md.bit] = heads[k]; });
+    const isV2 = (h: Record<string, unknown> | null) => !!h && (h.review as { schema?: number } | undefined)?.schema === 2;
+    return { heads: byBit, isV2, latest: { ...v2, notes: j.notes, rulers: j.rulers, created_at: j.createdAt } as Record<string, unknown>, doc,
+      error: `Your last save of ${caseId} (${new Date(j.createdAt).toLocaleString()}) has not reached ${cfg.db} yet` +
+        (j.error ? ` (${j.error})` : "") + ": opened from this browser's copy; it is sent again automatically." };
+  }
   // The CT and the four models' probability codes, converted to what the viewer uses: read from
   // the browser's cache when already prepared (the previous case prepares this one in the
   // background), else downloaded and converted in parallel workers (annotate/prep-client.ts).
@@ -182,6 +213,40 @@ async function main() {
   const st = new CaseState(meta, new Uint8Array(n), prep.sparse);
   const rv = new Review(st, cfg.user);
   mark("case-state");
+  /** Set with the views' controls (below): keeps a view's drag from outliving its button. */
+  let guardDrag: (c: HTMLCanvasElement) => void = () => {};
+  // each model's basins (annotate/basins.ts: findings that touch stay apart), built in workers
+  // while the reader is on step 1 (the CT); a model's step shows … until its basins are in
+  let uiReady = false, basinGen = 0;
+  const basinWorkers = new Map<number, Worker>();
+  const basinsArrived = (m: number) => {
+    if (!uiReady) return;                           // the first render reads them
+    if (typeof tab === "number" && st.slotOf(tab) === m) recompute(); else renderTabs();
+    if (tab === "finish") renderFinish();
+  };
+  const startBasins = () => {
+    const gen = ++basinGen, floorVox = rv.minVox();
+    for (const m of rv.basinsNeeded()) {
+      basinWorkers.get(m)?.terminate();
+      const t1 = performance.now();
+      const local = () => { if (gen === basinGen && rv.setBasins(m, buildBasins(st.sparse[m], st.dims, floorVox, SPLIT_H))) basinsArrived(m); };
+      let w: Worker;
+      try { w = new Worker(new URL("lnq-annotate-basins.js", location.href), { type: "module", name: `lnq-basins ${models[m].anatomy}` }); }
+      catch { setTimeout(local, 0); continue; }
+      basinWorkers.set(m, w);
+      w.onmessage = (e: MessageEvent<{ basins?: Basins; error?: string }>) => {
+        w.terminate(); if (basinWorkers.get(m) === w) basinWorkers.delete(m);
+        if (gen !== basinGen) return;
+        if (!e.data.basins) { console.warn(`basins ${models[m].anatomy}: ${e.data.error}; building them here`); local(); return; }
+        loadTiming[`basins-${models[m].anatomy}`] = Math.round(performance.now() - t1);
+        if (rv.setBasins(m, e.data.basins)) basinsArrived(m);
+      };
+      w.onerror = (ev) => { ev.preventDefault(); w.terminate(); basinWorkers.delete(m); console.warn(`basins worker: ${ev.message}; building them here`); local(); };
+      const sp = st.sparse[m];
+      w.postMessage({ id: m, idx: sp.idx, code: sp.code, dims: st.dims, floorVox, h: SPLIT_H });
+    }
+  };
+  startBasins();
 
   const complete = [false, false, false, false];
   status("checking Chronicle for saved work…");
@@ -190,6 +255,7 @@ async function main() {
   const oldSaves = heads.filter((h) => h && !isV2(h)).length;
   if (savedDoc) rv.restore(savedDoc);
   if (savedError) status(savedError, true);
+  const fromCopy = /has not reached/.test(savedError ?? "");
   if (latest?.notes) ($("notes") as HTMLTextAreaElement).value = String(latest.notes);
   const isVec3 = (p: unknown): p is Vec3 => Array.isArray(p) && p.length === 3 && p.every((x) => Number.isFinite(x));
   const savedRulers: Ruler[] = ((latest?.rulers as unknown[] | undefined) ?? [])
@@ -807,11 +873,13 @@ async function main() {
       if (typeof t === "number") {
         const pg = rv.progress(t);
         if (complete[t] && pg.unset > 0) { complete[t] = false; st.dirty.add(t); }
-        const count = pg.total ? `${pg.decided}/${pg.total}${complete[t] ? " ✓" : ""}` : complete[t] ? "none ✓" : "none";
-        b.classList.toggle("done", pg.unset === 0);
+        const count = pg.pending ? `${pg.decided}/…${complete[t] ? " ✓" : ""}`
+          : pg.total ? `${pg.decided}/${pg.total}${complete[t] ? " ✓" : ""}` : complete[t] ? "none ✓" : "none";
+        b.classList.toggle("done", !pg.pending && pg.unset === 0);
         b.style.borderLeftColor = hex(anatColor(t));
         b.innerHTML = `<span class="tn">${no} ${tabName(t)}</span><span class="tc">${count}</span>`;
-        b.title = `step ${stepNo(t)}, ${anatName(t)}: ${pg.decided} decided, ${pg.unset} unset`;
+        b.title = pg.pending ? `step ${stepNo(t)}, ${anatName(t)}: separating touching findings…`
+          : `step ${stepNo(t)}, ${anatName(t)}: ${pg.decided} decided, ${pg.unset} unset`;
       } else {
         const all = modelTabs.every((x) => complete[x]);
         b.classList.toggle("done", t === "finish" && all);
@@ -831,8 +899,8 @@ async function main() {
     $("b-decisions").classList.toggle("cur", tab === "decisions");
     $("dec-n").textContent = cfg.reviewOf ? (rows.length ? `${left} to check` : "none") : String(rv.decided.length || "");
     $("b-decisions").title = cfg.reviewOf ? `${cfg.reviewOf}'s decisions: ${rows.length} pass the filter, ${left} not checked yet` : "every decision, in the order made";
-    const tot = modelTabs.map((t) => rv.progress(t)).reduce((a, p) => ({ d: a.d + p.decided, u: a.u + p.unset }), { d: 0, u: 0 });
-    $("progress").textContent = `${tot.d} decided · ${tot.u} unset`;
+    const tot = modelTabs.map((t) => rv.progress(t)).reduce((a, p) => ({ d: a.d + p.decided, u: a.u + p.unset, w: a.w || p.pending }), { d: 0, u: 0, w: false });
+    $("progress").textContent = `${tot.d} decided · ${tot.u}${tot.w ? "+" : ""} unset`;
   };
   const setTab = (t: Tab) => {
     if (t === tab) return;
@@ -878,12 +946,13 @@ async function main() {
       <span class="muted" style="font-weight:400">model ${md.model}</span>`;
     $("thr-v").textContent = `p ≥ ${fmtP(pLo(rv.thr[m]))}`;
     const u = rv.unset(m), t = rv.tab(bit);
-    $("thr-n").textContent = `${u.list.length} unset · ${t.decided.length} decided` + (u.hidden ? ` · ${u.hidden} smaller not listed` : "");
+    $("thr-n").textContent = u.pending ? `separating touching findings… · ${t.decided.length} decided`
+      : `${u.list.length} unset · ${t.decided.length} decided` + (u.hidden ? ` · ${u.hidden} smaller not listed` : "");
     ($("floor") as HTMLInputElement).value = String(rv.floorMl);
     ($("b-accept-rest") as HTMLButtonElement).disabled = !u.list.length;
     $("b-accept-rest").textContent = u.list.length ? `Accept the rest (${u.list.length})` : "Accept the rest";
     const cb = $("b-complete") as HTMLButtonElement;
-    cb.disabled = u.list.length > 0;
+    cb.disabled = u.pending || u.list.length > 0;
     cb.classList.toggle("on", complete[bit]);
     cb.textContent = complete[bit] ? "Complete ✓" : "Mark complete";
     cb.title = u.list.length ? `${u.list.length} finding${u.list.length > 1 ? "s" : ""} still unset` : "every finding of this model is decided";
@@ -916,6 +985,10 @@ async function main() {
     const bit = tab, body = $("c-body");
     const rows = rowsOf(bit);
     body.innerHTML = "";
+    if (rv.unset(st.slotOf(bit)).pending && !rows.length) {
+      body.innerHTML = `<tr><td class="muted" style="border:0">Separating touching findings… (a few seconds, once per case)</td></tr>`;
+      return;
+    }
     if (!rows.length) {
       body.innerHTML = `<tr><td class="muted" style="border:0">No findings at this threshold${rv.unset(st.slotOf(bit)).hidden ? " (only ones smaller than the floor)" : ""}.
         Lower the threshold to look for more, or click a missed node in a view (<kbd>b</kbd> paints one).</td></tr>`;
@@ -1071,6 +1144,7 @@ async function main() {
     const v = +(e.target as HTMLInputElement).value;
     if (!(v >= 0)) return;
     rv.floorMl = v;
+    startBasins();                                  // the basins depend on the floor: rebuilt
     $("floor-hint").textContent = Math.abs(v - 0.065) < 1e-9 ? "(5 mm sphere)" : `(${(Math.cbrt(v * 1000 * 6 / Math.PI)).toFixed(1)} mm sphere)`;
     st.log("floor", { ml: v });
     for (const b of modelTabs) st.dirty.add(b);
@@ -1120,9 +1194,9 @@ async function main() {
     cls.innerHTML = `<span class="muted">accept as</span>`;
     for (const md of models) {
       const b = document.createElement("button");
-      b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${md.bit + 1} ${short(md.anatomy)}`;
+      b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${short(md.anatomy)}`;
       b.classList.toggle("on", md.bit === e.bit);
-      b.title = `${md.bit + 1}: accept this finding as ${md.anatomy}`;
+      b.title = md.bit === e.bit ? `accept this finding as ${md.anatomy} (⏎, or 1–5 with a confidence)` : `accept this finding as ${md.anatomy} instead (reassign)`;
       b.onclick = () => { b.blur(); accept(md.bit); };
       cls.appendChild(b);
     }
@@ -1150,8 +1224,8 @@ async function main() {
       ? `<b>${brush === "paint" ? "PAINTING" : "ERASING"}</b> ${sw} ${anatName(e.bit)} · ${sphere ? "sphere" : "disc"} ·
          click or drag in a view to ${brush} · <kbd>${brush === "paint" ? "b" : "e"}</kbd> or <kbd>esc</kbd> stop ${brush === "paint" ? "painting" : "erasing"} · <kbd>⏎</kbd> accept`
       : `<b>${c.id ? `FINDING #${c.id}` : "FINDING"}</b> ${sw} ${anatName(e.bit)}${vox ? ` · ${fmtMl(ml)} mL` : ""} ·
-         <span class="ants">dashes</span> = its extent · <kbd>⏎</kbd> accept · <kbd>r</kbd> reject · <kbd>1</kbd>–<kbd>4</kbd> class ·
-         <kbd>⇧1</kbd>–<kbd>5</kbd> confidence · <kbd>esc</kbd> back${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
+         <span class="ants">dashes</span> = its extent · <kbd>⏎</kbd> accept · <kbd>1</kbd>–<kbd>5</kbd> accept, that confident ·
+         <kbd>r</kbd> reject · <kbd>⇧1</kbd>–<kbd>5</kbd> confidence only · <kbd>esc</kbd> back${isWhole() ? " · <kbd>z</kbd> zoom in" : ""}`;
   };
 
   const markUnsaved = () => {
@@ -1183,7 +1257,7 @@ async function main() {
     }
     if (rulerMode) setRulerMode(false);
     const lifted = c.status !== "unset" ? rv.lift(c) : null;
-    const ce = new ClusterEdit(st, c, lifted);
+    const ce = new ClusterEdit(st, c, lifted, rv.grower(c));
     const bit = c.status === "accepted" ? c.anatomy : c.model >= 0 ? models[c.model].bit : c.anatomy;
     // the confidence starts as the decision's own when it is yours (to change it); else not given
     edit = { ce, c, lifted, bit, ras: ijkToRas(st.ijkOf(c.peakIdx)), openedT: st.clock(),
@@ -1231,7 +1305,7 @@ async function main() {
       st.log("closed-by-threshold", { key: e.c.key, id: e.c.id, code: rv.thr[m] });
       return;
     }
-    edit = { ...e, ce: new ClusterEdit(st, now, null), c: now };
+    edit = { ...e, ce: new ClusterEdit(st, now, null, rv.grower(now)), c: now };
     editStamp++;
   };
   /** Close the editor without deciding: a decided cluster goes back exactly as it was. */
@@ -1385,8 +1459,20 @@ async function main() {
     if (!leaveEdit()) return;
     // below the threshold: start half a decade under its own level, then the slider sets it
     const code = s.code >= rv.thr[m] ? rv.thr[m] : Math.max(codeOf(SLIDER_LO_P), s.code - Math.round(SCALE / 2));
+    // on the rim of a listed finding (its basin, below the threshold): open that finding, with its
+    // local threshold lowered to take the click in
+    const hit = rv.unsetBasinAt(m, st.index(...s.seed), code);
+    if (hit) {
+      openCluster(hit, { focusView: fromView });
+      if (edit && edit.c.key === hit.key && edit.ce.setThreshold(code)) {
+        extSlider.value = String(codeToSlider(edit.ce.code, TICKS, SLIDER_LO_P));
+        editStamp++; renderEdit(); fill3d(); drawAll();
+        toast(`That is the rim of this finding: its local threshold is now p ≥ ${fmtP(pLo(edit.ce.code))}`);
+      }
+      return;
+    }
     const c = addedCluster(st, m, bit, s.seed, s.code, code);
-    const ce = new ClusterEdit(st, c, null);
+    const ce = new ClusterEdit(st, c, null, rv.grower(c));
     ce.initGrow(code);
     edit = { ce, c, lifted: null, bit, ras, openedT: st.clock(), conf: null };
     labels.previewColor = anatColor(bit); labels.writePalette();
@@ -1466,6 +1552,11 @@ async function main() {
     st.log("click", { view: o, ijk, tab: typeof tab === "number" ? anatName(tab) : tab, editing: !!edit });
     if (tab === "ct") { jumpTo(ras, o ? ORIENTS.filter((x) => x !== o) : ORIENTS); recenter(ras, o ?? undefined); drawAll(); return; }
     if (edit && (st.seg[i] & PREVIEW)) return;              // inside the cluster being edited
+    if (typeof tab === "number" && rv.unset(st.slotOf(tab)).pending && !(st.seg[i] & DECIDED)) {
+      toast("Still separating touching findings — a moment");
+      jumpTo(ras, o ? ORIENTS.filter((x) => x !== o) : ORIENTS); recenter(ras, o ?? undefined); drawAll();
+      return;
+    }
     const c = rv.clusterAt(i, slotNow());
     if (c) { openCluster(c, { focusView: o }); return; }
     if (typeof tab === "number") { openAdded(ijk, ras, o); return; }
@@ -1490,15 +1581,16 @@ async function main() {
       body.appendChild(tr);
     }
     body.querySelectorAll<HTMLButtonElement>("button[data-c]").forEach((b) => b.onclick = () => setComplete(+b.dataset.c!, true));
-    ($("b-all-complete") as HTMLButtonElement).disabled = modelTabs.every((b) => complete[b] || rv.progress(b).unset > 0);
+    ($("b-all-complete") as HTMLButtonElement).disabled = modelTabs.every((b) => complete[b] || rv.progress(b).unset > 0 || rv.progress(b).pending);
   };
   const setComplete = (bit: number, on: boolean) => {
+    if (on && rv.progress(bit).pending) { toast(`${anatName(bit)}: still separating touching findings — a moment`); return; }
     if (on && rv.progress(bit).unset > 0) { toast(`${anatName(bit)} still has unset findings`); return; }
     complete[bit] = on; st.dirty.add(bit);
     st.log("complete", { anatomy: anatName(bit), value: on });
     markUnsaved(); renderPanel();
   };
-  $("b-all-complete").onclick = () => { for (const b of modelTabs) if (!complete[b] && rv.progress(b).unset === 0) setComplete(b, true); };
+  $("b-all-complete").onclick = () => { for (const b of modelTabs) if (!complete[b] && !rv.progress(b).pending && rv.progress(b).unset === 0) setComplete(b, true); };
   $("b-complete").onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); if (typeof tab === "number") setComplete(tab, !complete[tab]); };
   $("b-accept-rest").onclick = (ev) => {
     (ev.currentTarget as HTMLElement).blur();
@@ -1578,7 +1670,7 @@ async function main() {
       .map((x) => `${short(x.md.anatomy)} ${fmtP(pLo(x.code))}`);
     return `<span class="dim">ijk</span> ${ijk.join(", ")}  <span class="dim">HU</span> ${Math.round(halfToFloat(ctHalf[i]))}\n` +
       (tab === "ct" ? "" : `${what}\n`) +
-      `<span class="dim">p</span> ${probs.length ? probs.join(" · ") : '<span class="dim">&lt; 1e-6 for every model</span>'}`;
+      `<span class="dim">p</span> ${probs.length ? probs.join(" · ") : `<span class="dim">&lt; ${fmtP(SLIDER_LO_P)} for every model</span>`}`;
   };
 
   // ── view interaction ────────────────────────────────────────────────────────
@@ -1768,6 +1860,7 @@ async function main() {
       hooks: { onDoubleClick: () => { swallowTileUp = true; openFromTile(t, true); return true; } },
     });
     t.detach = ctl.detach;
+    guardDrag(ovc);
     let down: { x: number; y: number; t: number } | null = null;
     ovc.addEventListener("pointerdown", (e) => { if (e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey) down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
     ovc.addEventListener("pointerup", (e) => {
@@ -2047,7 +2140,27 @@ async function main() {
     setMax(maxView === o ? null : o);
   };
 
+  // a drag in a view never outlives its button (Steve, 2026-12-27: the scroll stuck once, as if the
+  // mouse-up never came). A move with no button down, the view losing its pointer capture, the
+  // window losing focus, or a press anywhere else (the findings list, another view) ends it, as a
+  // pointercancel does: a paint stroke or a ruler drag in progress is finished where it got to.
+  const dragging = new Set<HTMLCanvasElement>();
+  const endDrag = (c: HTMLCanvasElement) => {
+    if (!dragging.delete(c)) return;
+    c.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, pointerType: "mouse" }));
+  };
+  guardDrag = (c: HTMLCanvasElement) => {
+    c.addEventListener("pointerdown", (e) => { if (e.button === 0 || e.button === 1 || e.button === 2) dragging.add(c); }, { capture: true });
+    c.addEventListener("pointerup", () => { dragging.delete(c); });
+    c.addEventListener("pointercancel", () => { dragging.delete(c); });
+    c.addEventListener("lostpointercapture", () => endDrag(c));
+    // capture phase: runs before the controls' own move handler, so a stuck drag stops at once
+    c.addEventListener("pointermove", (e) => { if (dragging.has(c) && e.buttons === 0 && e.pointerType === "mouse") endDrag(c); }, { capture: true });
+  };
+  document.addEventListener("pointerdown", (e) => { for (const c of [...dragging]) if (c !== e.target) endDrag(c); }, { capture: true });
+  globalThis.addEventListener("blur", () => { for (const c of [...dragging]) endDrag(c); });
   for (const o of ORIENTS) {
+    guardDrag(ov[o]);
     attachSliceControls(ov[o], {
       orient: o,
       getSlice: () => slice,
@@ -2233,14 +2346,15 @@ async function main() {
       nudgeThreshold(k === "ArrowRight" ? 1 : -1, e.repeat);
       return;
     }
+    // 1-5: accept the open finding with that confidence, then the next one (Steve, 2026-12-27);
+    // shift+1-5 only sets the confidence; reassigning to another class is the editor's buttons
     const conf = /^Digit([1-5])$/.exec(e.code);
     if (conf && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); setEditConf(+conf[1]); return; }
-    const digit = /^Digit([1-4])$/.exec(e.code);
-    if (digit && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+    if (conf && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
-      const bit = +digit[1] - 1;
-      if (!edit) { toast(`Open a finding first (n) — ${bit + 1} accepts it as ${anatName(bit)}`); return; }
-      accept(bit);
+      if (!edit) { toast(`Open a finding first (↓ or n) — ${conf[1]} accepts it with confidence ${conf[1]}`); return; }
+      edit.conf = +conf[1];
+      accept();
       return;
     }
     if (e.metaKey || e.ctrlKey) return;
@@ -2326,118 +2440,162 @@ async function main() {
     const k = cfg.cases.indexOf(caseId);
     return `lnq-annotate.html?case=${cfg.cases[(k + 1) % cfg.cases.length]}${round}`;
   };
+  /** The whole save, built from the case state with no network (annotate/outbox.ts): three shared
+   *  blobs, then per anatomy its label, its markups and its Annotation (bar the server's fields). */
+  const buildJob = async (bits: number[]): Promise<SaveJob> => {
+    const createdAt = new Date().toISOString();
+    const te = new TextEncoder();
+    const rulersOut = rulers.map((r) => ({ n: r.n, name: r.name, p1: r.p1, p2: r.p2, length_mm: +rulerLen(r.p1, r.p2).toFixed(2),
+      plane: r.plane, slice_ijk: rasToIjk(r.p1)[NORMAL_AXIS[r.plane]], created_at: r.created_at, created_by: r.created_by }));
+    const notes = ($("notes") as HTMLTextAreaElement).value;
+    const blobs: JobBlob[] = [
+      { key: "events", name: `${caseId}_events.jsonl`, mime: "application/x-ndjson", bytes: te.encode(st.events.map((e) => JSON.stringify(e)).join("\n") + "\n") },
+      // the whole case's decisions (every cluster's voxels as runs): one blob, in every anatomy saved
+      { key: "review", name: `${caseId}_review.json`, mime: "application/json", bytes: te.encode(JSON.stringify(rv.serialize())) },
+    ];
+    // the labels as runs (one pass over the volume); their .seg.nrrd bytes are made when sent
+    const masks = st.maskRuns(), rej = masks[4].count ? masks[4] : null;
+    if (rej) blobs.push({ key: "rejected", name: `${caseId}_rejected.seg.nrrd`, mime: "application/octet-stream",
+      nrrd: { header: rejectedHeader(st), n: st.n, runs: Int32Array.from(rej.runs) } });
+    const anatomies: JobAnatomy[] = [];
+    for (const bit of bits) {
+      const md = models[st.slotOf(bit)], slot = st.slotOf(bit);
+      const proj = cfg.projects[md.anatomy];
+      if (!proj) continue;
+      const mine = rv.decided.filter((c) => c.anatomy === bit || c.model === slot);
+      const mr = masks[bit];
+      const seg = { voxels: mr.count, ml: mr.count * st.voxelMl, extent: mr.count ? [mr.lo, mr.hi] : null };
+      blobs.push({ key: `seg:${md.anatomy}`, name: `${caseId}_${md.anatomy}.seg.nrrd`, mime: "application/octet-stream",
+        nrrd: { header: segHeader(st, bit, mr.count, mr.lo, mr.hi), n: st.n, runs: Int32Array.from(mr.runs) } },
+        { key: `mk:${md.anatomy}`, name: `${caseId}_${md.anatomy}.mrk.json`, mime: "application/json", bytes: te.encode(markupsJson(st, bit, mine)) });
+      const pg = rv.progress(bit);
+      const done = complete[bit] && pg.unset === 0;
+      anatomies.push({ anatomy: md.anatomy, projectId: proj.project_id, seg: `seg:${md.anatomy}`, mk: `mk:${md.anatomy}`, doc: {
+        created_by: cfg.user, project_id: proj.project_id, case_id: caseId, study_uid: null,
+        status: done ? "approved" : "in_progress",
+        producer: { kind: "manual", label: `lnq-annotate-web ${APP_VERSION}`, model_generation_id: null },
+        notes, anatomy: md.anatomy, model: md.model, complete: done,
+        voxels: seg.voxels, ml: +seg.ml.toFixed(3), extent_ijk: seg.extent,
+        review: {
+          schema: 2, threshold: { code: rv.thr[slot], p_lo: pLo(rv.thr[slot]) }, floor_ml: rv.floorMl, split_h: SPLIT_H,
+          accepted: mine.filter((c) => c.status === "accepted" && c.anatomy === bit).length,
+          rejected: mine.filter((c) => c.status === "rejected").length,
+          reassigned_out: mine.filter((c) => c.status === "accepted" && c.anatomy !== bit).length,
+          reassigned_in: mine.filter((c) => c.status === "accepted" && c.anatomy === bit && c.model >= 0 && c.model !== slot).length,
+          unset: pg.unset, hidden_small: rv.unset(slot).hidden,
+          case: caseSummary(),
+        },
+        rulers: rulersOut,
+        quant: meta.quant.id, timing: { opened_at: openedAt, saved_at: createdAt, active_s: activeSeconds() },
+        app_version: APP_VERSION, payload: { version: "v1", worker_version: meta.worker_version, seg0_sha256: meta.seg0.sha256 },
+        dev: cfg.dev,
+      } });
+    }
+    return { id: `${cfg.db}|${caseId}|${createdAt}|${crypto.randomUUID().slice(0, 8)}`, db: cfg.db, caseId, user: cfg.user, createdAt,
+      state: "pending", tries: 0, blobs, events: "events", review: "review", rejected: rej ? "rejected" : null,
+      rejectedVoxels: rej?.count ?? null, anatomies, notes, rulers: rulersOut,
+      complete: Object.fromEntries(models.map((md) => [md.anatomy, complete[md.bit]])) };
+  };
+  /** What a save changed is written (or, without browser storage, uploaded): the page is clean again. */
+  const markSaved = () => { st.dirty.clear(); rulersDirty = false; unsaved = false; };
   const save = async (next: boolean) => {
     if (saving) return;
     if (!canWrite) { toast(`view only: ${me.user} cannot save in ${cfg.db}`); return; }
     if (edit && editChanged()) { toast("Accept, reject or go Back (esc) on the open finding first"); return; }
     if (edit) back();
-    saving = true;
     const bits = [...st.dirty].sort();
     // only the rulers or the notes changed: they still need a save, so one anatomy carries them
     if (!bits.length && (rulersDirty || unsaved)) bits.push(typeof tab === "number" ? tab : modelTabs[0]);
+    const which = next ? "save-next" : "save";
     if (!bits.length) {
       // nothing to save: nothing is written (Save & next just goes on)
-      saving = false;
       toast("nothing changed since the last save");
-      if (next) { saveProgress(next ? "save-next" : "save", 1, 1, nextCase ? `Opening ${nextCase}…` : "Opening…"); location.href = nextCaseUrl(); }
+      if (next) { saveProgress(which, 1, 1, nextCase ? `Opening ${nextCase}…` : "Opening…"); location.href = nextCaseUrl(); }
       return;
     }
-    const rulersOut = rulers.map((r) => ({ n: r.n, name: r.name, p1: r.p1, p2: r.p2, length_mm: +rulerLen(r.p1, r.p2).toFixed(2),
-      plane: r.plane, slice_ijk: rasToIjk(r.p1)[NORMAL_AXIS[r.plane]], created_at: r.created_at, created_by: r.created_by }));
-    const which = next ? "save-next" : "save";
-    // the steps: three shared blobs, then per anatomy its label, its markups, its head and the Annotation
-    const total = 3 + 4 * bits.length;
-    let nDone = 0;
-    const tick = <T>(x: T): T => { nDone++; saveProgress(which, nDone, total, `Saving… ${nDone}/${total}`); return x; };
-    saveProgress(which, 0, total, `Saving… 0/${total}`);
+    saving = true;
+    let job: SaveJob | null = null, kept = false;
     try {
+      // the lists must be complete (the unset counts are saved): wait for the basins if need be
+      if (!rv.ready()) { saveProgress(which, 0, 1, "Listing findings…"); await rv.whenReady(); }
       st.log("save", { bits, next });
+      saveProgress(which, 0, 1, "Preparing…");
       $("save-state").textContent = "saving…";
-      const evBytes = new TextEncoder().encode(st.events.map((e) => JSON.stringify(e)).join("\n") + "\n");
-      // the whole case's decisions (every cluster's voxels as runs): one blob, in every anatomy saved
-      const rvBytes = new TextEncoder().encode(JSON.stringify(rv.serialize()));
-      const [evBlob, rej, rvBlob] = await Promise.all([
-        sha256Hex(evBytes).then((h) => putBlob(cfg, h, evBytes, `${caseId}_events.jsonl`, "application/x-ndjson")).then(tick),
-        rejectedNrrd(st).then(async (rej) => tick(rej
-          ? { rej, blob: await putBlob(cfg, await sha256Hex(rej.bytes), rej.bytes, `${caseId}_rejected.seg.nrrd`, "application/octet-stream") }
-          : null)),
-        sha256Hex(rvBytes).then((h) => putBlob(cfg, h, rvBytes, `${caseId}_review.json`, "application/json")).then(tick),
-      ]);
-      const rejBlob = rej?.blob ?? null;
-      const saved: string[] = [];
-      // the anatomies in parallel: each its own chain of versions (a blob both write is stored once)
-      const results = await Promise.allSettled(bits.map(async (bit) => {
-        const md = models[st.slotOf(bit)], slot = st.slotOf(bit);
-        const proj = cfg.projects[md.anatomy];
-        if (!proj) { tick(0); tick(0); tick(0); tick(0); return; }
-        const mine = rv.decided.filter((c) => c.anatomy === bit || c.model === slot);
-        const mk = new TextEncoder().encode(markupsJson(st, bit, mine));
-        const segP = segNrrd(st, bit);
-        const [seg, segBlob, mkBlob, head] = await Promise.all([
-          segP,
-          segP.then(async (sg) => tick(await putBlob(cfg, await sha256Hex(sg.bytes), sg.bytes, `${caseId}_${md.anatomy}.seg.nrrd`, "application/octet-stream"))),
-          sha256Hex(mk).then((h) => putBlob(cfg, h, mk, `${caseId}_${md.anatomy}.mrk.json`, "application/json")).then(tick),
-          headAnnotation(proj.project_id, caseId).then(tick),
-        ]);
-        const pg = rv.progress(bit);
-        const done = complete[bit] && pg.unset === 0;
-        const v = ((head?.version as number) ?? 0) + 1;
-        const id = `annotation:lnqweb.${proj.project_id.slice(8, 16)}.${caseId}.v${String(v).padStart(3, "0")}`;
-        await putAnnotation({
-          _id: id, type: "Annotation", name: `${caseId} ${md.anatomy} v${v}`, version: v,
-          predecessor: head?._id ?? null, created_at: new Date().toISOString(), created_by: cfg.user,
-          project_id: proj.project_id, case_id: caseId, study_uid: null,
-          status: done ? "approved" : "in_progress",
-          producer: { kind: "manual", label: `lnq-annotate-web ${APP_VERSION}`, model_generation_id: null },
-          notes: ($("notes") as HTMLTextAreaElement).value,
-          // each ref names the attachment its blob really has (another case may have stored the same bytes first)
-          seg_ref: { blob_id: segBlob.id, attachment: segBlob.attachment }, markups_ref: { blob_id: mkBlob.id, attachment: mkBlob.attachment },
-          events_ref: { blob_id: evBlob.id, attachment: evBlob.attachment },
-          rejected_ref: rejBlob ? { blob_id: rejBlob.id, attachment: rejBlob.attachment, voxels: rej!.rej.voxels } : null,
-          review_ref: { blob_id: rvBlob.id, attachment: rvBlob.attachment },
-          anatomy: md.anatomy, model: md.model, complete: done,
-          voxels: seg.voxels, ml: +seg.ml.toFixed(3), extent_ijk: seg.extent,
-          review: {
-            schema: 2, threshold: { code: rv.thr[slot], p_lo: pLo(rv.thr[slot]) }, floor_ml: rv.floorMl,
-            accepted: mine.filter((c) => c.status === "accepted" && c.anatomy === bit).length,
-            rejected: mine.filter((c) => c.status === "rejected").length,
-            reassigned_out: mine.filter((c) => c.status === "accepted" && c.anatomy !== bit).length,
-            reassigned_in: mine.filter((c) => c.status === "accepted" && c.anatomy === bit && c.model >= 0 && c.model !== slot).length,
-            unset: pg.unset, hidden_small: rv.unset(slot).hidden,
-            case: caseSummary(),
-          },
-          rulers: rulersOut,
-          quant: meta.quant.id, timing: { opened_at: openedAt, saved_at: new Date().toISOString(), active_s: activeSeconds() },
-          app_version: APP_VERSION, payload: { version: "v1", worker_version: meta.worker_version, seg0_sha256: meta.seg0.sha256 },
-          dev: cfg.dev,
-        });
-        tick(0);
-        saved.push(`${md.anatomy} v${v}`);
-        st.dirty.delete(bit);
-      }));
-      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (failed) throw failed.reason;
-      st.dirty.clear();
-      if (saved.length) rulersDirty = false;
-      unsaved = false;
-      $("save-state").textContent = saved.length ? `saved ${saved.join(", ")} · ${new Date().toLocaleTimeString()}` : "nothing changed";
+      job = await buildJob(bits);
+      // into this browser first: from here the save survives a failed upload, a closed tab, the next page
+      kept = await outboxP && await putJob(job).then(() => true, (e) => { console.warn("outbox:", e); return false; });
+      if (kept) markSaved();
+      if (next && kept) {
+        // Save & next: the next case's page sends it while it opens (and shows how it went)
+        saveProgress(which, 1, 1, nextCase ? `Opening ${nextCase}…` : "Opening…");
+        location.href = nextCaseUrl();
+        return;
+      }
+      let saved: string[] = [];
+      if (kept) {
+        const failed = await drain(cfg, (e) => {
+          if (e.job.id !== job!.id) bgEvent(e);
+          else if (e.phase === "step") saveProgress(which, e.done!, e.total!, `Saving… ${e.done}/${e.total}`);
+          else if (e.phase === "done") saved = e.saved ?? [];
+        }, caseId);
+        const mine = failed.find((f) => f.id === job!.id);
+        if (mine) throw new Error(mine.error ?? "upload failed");
+      } else {
+        saved = await uploadJob(cfg, job, (d, t) => saveProgress(which, d, t, `Saving… ${d}/${t}`));
+        markSaved();
+      }
+      hideSaveAlert(job.id);
+      $("save-state").textContent = `saved ${saved.join(", ")} · ${new Date().toLocaleTimeString()}`;
       ($("save-state") as HTMLElement).style.color = "#7ad992";
-      toast(saved.length ? `saved to ${cfg.db}: ${saved.join(", ")}` : "nothing changed since the last save");
+      toast(`saved to ${cfg.db}: ${saved.join(", ")}`);
       if (next) {
-        saveProgress(which, total, total, nextCase ? `Opening ${nextCase}…` : "Opening…");
+        saveProgress(which, 1, 1, nextCase ? `Opening ${nextCase}…` : "Opening…");
         location.href = nextCaseUrl();
         return;
       }
       saveProgress(null);
     } catch (err) {
       saveProgress(null);
-      $("save-state").textContent = "SAVE FAILED";
+      const msg = (err as Error).message ?? String(err);
+      $("save-state").textContent = kept ? "NOT SENT — kept in this browser" : "SAVE FAILED";
       ($("save-state") as HTMLElement).style.color = "#ff6b74";
-      status(`save failed: ${(err as Error).message}`, true);
+      status(`save failed: ${msg}`, true);
+      showSaveAlert(job && kept ? job : null, caseId, msg);
     } finally {
       saving = false;
     }
   };
+  // ── saves still in this browser: sent in the background (the previous case's Save & next, or one
+  // that failed); a failure stays on screen until it goes through
+  const bgLine = $("bg-save");
+  const bgEvent = (e: DrainEvent) => {
+    const who = e.job.caseId === caseId ? "this case" : e.job.caseId;
+    if (e.phase === "start") { bgLine.textContent = `${who}: sending the save…`; bgLine.style.color = ""; }
+    else if (e.phase === "step") bgLine.textContent = `${who}: sending the save… ${Math.round(100 * e.done! / Math.max(1, e.total!))}% (${e.done}/${e.total})`;
+    else if (e.phase === "done") {
+      bgLine.textContent = `${who}: saved ✓ ${e.saved!.join(", ")}`; bgLine.style.color = "#7ad992";
+      hideSaveAlert(e.job.id);
+    } else if (e.phase === "failed") { bgLine.textContent = `${who}: save NOT sent`; bgLine.style.color = "#ff6b74"; showSaveAlert(e.job, e.job.caseId, e.error ?? "failed"); }
+  };
+  let bgBusy = false;
+  const sendKept = async () => {
+    if (bgBusy || !(await outboxP)) return;
+    bgBusy = true;
+    try { await drain(cfg, bgEvent); } catch (err) { console.warn("outbox:", err); } finally { bgBusy = false; }
+  };
+  /** The save-failed alert: on top of the page until the save goes through (Retry sends it again). */
+  const shownAlerts = new Set<string>();
+  const showSaveAlert = (j: SaveJob | null, cid: string, msg: string) => {
+    const el = $("save-alert");
+    if (j) shownAlerts.add(j.id);
+    el.innerHTML = `<b>Save of ${escHtml(cid)} failed</b>: ${escHtml(msg)}. ` +
+      (j ? "It is kept in this browser and will be sent again (also each time a case opens)." : "Nothing was kept: save again before leaving this case.") +
+      ` <button id="save-retry">${j ? "Retry now" : "Save again"}</button> <button id="save-alert-x" title="hide (the save is still kept)">×</button>`;
+    el.hidden = false;
+    ($("save-retry") as HTMLButtonElement).onclick = () => { el.hidden = true; if (j) sendKept(); else save(false); };
+    ($("save-alert-x") as HTMLButtonElement).onclick = () => { el.hidden = true; };
+  };
+  const hideSaveAlert = (id: string) => { if (shownAlerts.delete(id) && !shownAlerts.size) $("save-alert").hidden = true; };
   ($("save") as HTMLButtonElement).onclick = () => save(false);
   ($("save-next") as HTMLButtonElement).onclick = () => save(true);
   ($("undo") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); undo(); };
@@ -2480,8 +2638,39 @@ async function main() {
   jumpTo(focus);
   rememberVS(); updateZoomBtn();
   applyTabDisplay();
+  uiReady = true;
+  // the lists: ~10 rows at least, ~20 at most (CSS). On a short window the panel would scroll: the
+  // list gives back what it overflows by, down to 10 rows, so Save stays in view
+  const asideEl = document.querySelector("aside") as HTMLElement;
+  let fitQueued = false;
+  const fitList = () => {
+    if (fitQueued) return;
+    fitQueued = true;
+    requestAnimationFrame(() => {
+      fitQueued = false;
+      const row = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row")) || 22;
+      for (const id of ["clist", "dlist"]) {
+        const el = document.getElementById(id) as HTMLElement | null;
+        if (!el || !el.offsetParent) continue;
+        el.style.maxHeight = "";
+        const over = asideEl.scrollHeight - asideEl.clientHeight;
+        if (over > 0) el.style.maxHeight = `${Math.max(10 * row, el.clientHeight - over)}px`;
+      }
+    });
+  };
+  const fitObs = new ResizeObserver(fitList);
+  fitObs.observe(asideEl);
+  for (const c of asideEl.querySelectorAll(":scope > *, #c-body, #d-body")) fitObs.observe(c);
+  fitList();
+  if (fromCopy) {
+    $("save-state").textContent = "opened from this browser's copy: not on the server yet";
+    ($("save-state") as HTMLElement).style.color = "#ff6b74";
+    $("save-state").title = savedError ?? "";
+  }
+  // saves kept in this browser (the previous case's Save & next): sent now, in the background
+  setTimeout(() => { sendKept(); }, 0);
   const loadedMsg = `${st.dims.join("×")} · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s` +
-    (latest ? " · resumed" : "") + (oldSaves && !latest ? " · an earlier tool's saves are not loaded" : "");
+    (fromCopy ? " · opened from this browser's copy (not on the server yet)" : latest ? " · resumed" : "") + (oldSaves && !latest ? " · an earlier tool's saves are not loaded" : "");
   // prepare the NEXT case in the background so "Save & next" opens it from disk (one worker, low
   // priority, streamed to the cache; only this case and the next one are kept)
   const kk = cfg.cases.indexOf(caseId);
@@ -2581,6 +2770,10 @@ async function main() {
     pick3d: async (u: number, v: number) => await view3d.pick(u, v),
     view3d,
     offsets: () => ({ ...off }), sliceIndexOf: (o: Orientation) => sliceIndex(o),
+    /** The saves kept in this browser (annotate/outbox.ts), without their bytes. */
+    outboxJobs: async () => (await allJobs()).map((j) => ({ id: j.id, caseId: j.caseId, db: j.db, state: j.state, error: j.error ?? null,
+      createdAt: j.createdAt, written: j.anatomies.map((a) => ({ anatomy: a.anatomy, projectId: a.projectId, written: a.written ?? null })) })),
+    basinsReady: () => rv.ready(),
     /** Page (CSS px) position of an RAS point in a view. */
     screenOfRas: (o: Orientation, ras: Vec3) => {
       const r = ov[o].getBoundingClientRect();

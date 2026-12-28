@@ -64,6 +64,7 @@ for (const name of ["lnq-annotate", "lnq-annotate-worklist"]) {
 }
 // the case-prep worker (annotate/prep.ts): no page of its own
 await Deno.writeTextFile(`${out}/app/lnq-annotate-prep.js`, await bundle(`${here}lnq-annotate-prep-browser.ts`));
+await Deno.writeTextFile(`${out}/app/lnq-annotate-basins.js`, await bundle(`${here}lnq-annotate-basins-browser.ts`));
 console.log("app lnq-annotate-prep.js (worker)");
 // the user guide and cheat sheet (help/*.html, their CSS/JS and the screenshots; not the capture script)
 async function copyHelp(from: string, to: string) {

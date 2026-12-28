@@ -9,6 +9,7 @@
  */
 import { allWebAnnotations, type AnnotateConfig, applyReader, keepQuery } from "./annotate/chronicle.ts";
 import { authFetch, whoAmI } from "./annotate/auth.ts";
+import { drain, outboxAvailable, unsent } from "./annotate/outbox.ts";
 
 const $ = (id: string) => document.getElementById(id)!;
 const ANAT_COLORS: Record<string, string> = {
@@ -64,6 +65,22 @@ async function main() {
   if (!me.devServer) {
     const a = document.createElement("a"); a.href = `/auth/logout?next=${encodeURIComponent("/auth/")}`; a.textContent = "sign out";
     who.append(" · ", a);
+  }
+  // saves kept in this browser that have not reached the server yet (a case page closed while it was
+  // still sending one, or the server was down): sent first, so the table below includes them
+  cfg.user = me.user;
+  if (canWrite && await outboxAvailable()) {
+    const waiting = await unsent(cfg).catch(() => []);
+    if (waiting.length) {
+      $("status").textContent = `sending ${waiting.length} save${waiting.length > 1 ? "s" : ""} kept in this browser…`;
+      const failed = await drain(cfg, () => {}).catch(() => waiting);
+      if (failed.length) {
+        const el = $("save-alert");
+        el.textContent = `${failed.length} save${failed.length > 1 ? "s" : ""} could not be sent (${[...new Set(failed.map((j) => j.caseId))].join(", ")}: ` +
+          `${failed[0].error ?? "failed"}). ${failed.length > 1 ? "They are" : "It is"} kept in this browser and sent again each time a case or this page opens.`;
+        el.hidden = false;
+      }
+    }
   }
   const index = await (await authFetch(`${cfg.payloadBase}/index.json`)).json() as
     { cases: { case_id: string; anatomy_ml: Record<string, number> }[] };

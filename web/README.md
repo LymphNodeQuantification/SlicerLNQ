@@ -182,6 +182,45 @@ gzip NRRD -> 9.0 GB. Not a standard format, for speed; the NRRDs stay the source
   preparation; the save shows its progress (the anatomies are saved in parallel), and a save with
   nothing changed writes nothing.
 
+**Findings that stay apart; saves that outlive the page (2026-12-27, second round).**
+- **Basins** (`annotate/basins.ts`): a model's findings are no longer its connected components, which
+  merged as the threshold fell. A priority flood over the model's stored voxels (strongest first)
+  starts a basin at each local maximum. A voxel joins its strongest neighbour's basin. Two basins that
+  meet stay apart for good when each already has the floor's volume and its peak stands more than
+  `SPLIT_H` = 0.5 log10-odds above the meeting level; otherwise the smaller is absorbed. So the list
+  only grows as the threshold falls, and a finding keeps its key (its basin's peak voxel) at every
+  threshold.
+  - Where two findings touch, one leaves its seam voxels out of CAND, so each is outlined on its own.
+  - The editor's local threshold regrows a finding inside its basin.
+  - A click below the threshold on a listed finding's rim opens that finding, its local threshold
+    lowered to take the click in.
+  - A decided finding's rim at a lower threshold is not proposed again.
+  - The basins are built in a worker per model (`lnq-annotate-basins-browser.ts`) while the reader is
+    on step 1; a model's step shows … until they arrive, and Mark complete and saving wait for them.
+- **Measured** (`web/test/basin-eval.ts`, `basin-shots.py`, 4 cases × 4 models; 60-step sweep from
+  0.99 to 1e-6): the connected components' count drops 2–18 times per model; the basins' never.
+  - The splits separate nodes that touch through a thin bridge or a dip. At p = 0.5 on MED_LYMPH_025:
+    21 / 14 / 24 / 10 components → 36 / 19 / 41 / 16 findings.
+  - h = 1 merged packed axillary nodes that h = 0.5 keeps apart; h = 0.5 cuts a few small nodes in
+    two (an extra click, not a wrong label). Nodes fused into one saturated blob stay one finding.
+  - Build 0.03–1.1 s per model (7 s for MED_LYMPH_087's 11 M-voxel abdominopelvic model); a
+    threshold change 2–70 ms (0.6 s on that model).
+- **Keys 1–5** accept the open finding with that confidence and open the next (shift+1–5 only sets
+  the confidence; reassigning is the editor's class buttons).
+- **Saves** (`annotate/outbox.ts`): a save is built in full from the case state, written to IndexedDB,
+  and only then uploaded.
+  - **Save & next:** the page leaves at once, and the next case's page sends the save while it opens
+    (the line under the buttons says "saved ✓").
+  - **Order and duplicates:** jobs go one at a time, oldest first, under a Web Lock. Each anatomy
+    records its version once written, so a retry never writes it twice.
+  - **Failures:** a failed job stays pending with a red alert and Retry. It is retried each time a
+    case or the worklist opens; a case with an unsent save sends it first, or opens from the
+    browser's copy.
+  - **Local copy:** each case's newest finished job stays in the browser.
+- **Drags:** a drag in a view ends at a move with no button down, a lost pointer capture, the window
+  losing focus, or a press anywhere else (it used to stick when the mouse-up was lost).
+- The findings list is about 10 rows tall at least, grows to about 20, then scrolls.
+
 **Bits:** 0 axillary · 1 mediastinal · 2 abdominopelvic · 3 inguinal (accepted) · 4 a decided
 cluster held while it is edited · 5 the open cluster's extent · 6 rejected · 7 the current tab's
 unset clusters (display only).
@@ -200,6 +239,10 @@ unset clusters (display only).
     deno run -A --no-check web/test/annotate-tools.ts http://localhost:8792 --save   # Esc, ants, outline, maximize, jump, rulers
     deno run -A --no-check web/test/annotate-keys.ts http://localhost:8792    # ↑/↓ list, ←/→ threshold, space; the open finding follows the threshold (never saves)
     deno run -A --no-check web/test/annotate-mosaic.ts http://localhost:8792  # numbered steps, Next, the editor's place, the mosaic, drag scroll in mm (never saves)
+    # the list only grows, its size, keys 1-5, stuck drags; --save: Save & next sent by the next page, a
+    # failed save kept + the alert + the browser's copy + Retry (refuses unless the server's db IS --local-conf's)
+    deno run -A --no-check web/test/annotate-saves.ts http://localhost:8792 --save --local-conf LOCAL.conf
+    deno run -A --no-check web/test/basin-eval.ts MED_LYMPH_025 MED_LYMPH_087   # basins vs components: counts, drops, splits, timing
     # the CT arriving slab by slab: a dev server holding each range response 150 ms (and one ignoring ranges)
     deno run -A --config web/deno.json web/serve.ts --port 8797 --db lnq-dev --range-delay-ms 150
     deno run -A --no-check web/test/annotate-slabs.ts http://localhost:8797
@@ -236,7 +279,8 @@ confidence (shift+1..5). The **Decisions** tab lists them in the order made, fil
   the reader's own reads.
 
 **Not yet:**
-- A split tool for confluent clusters (the JEI valley splitter, `CaseState.splitBasin`, is kept).
+- Splitting nodes the model fused with no probability dip between them (a shape-based split); the
+  basins only split along dips.
 - Landmark-based class suggestion (e.g. TotalSegmentator bones: femur versus scapula).
 - Re-import of the earlier tool's practice saves, if they turn out to be worth keeping.
 - Desktop-Slicer load check of the written `.seg.nrrd`/`.mrk.json`.

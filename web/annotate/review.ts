@@ -1,10 +1,12 @@
 /**
  * LNQ Annotate v2: the per-model review (Steve and Tagwa, 2026-12-23/24).
  *
- * Each model has its own global probability threshold. Its CLUSTERS are the 26-connected
- * components of that model's probability at the threshold, over voxels no cluster has decided
- * yet (confluent nodes come as one cluster, by design). Every cluster at least the size floor is
- * listed, unset at first, and the annotator decides each one:
+ * Each model has its own global probability threshold. Its CLUSTERS ("findings" in the UI) are
+ * that model's BASINS cut at the threshold (annotate/basins.ts, 2026-12-27): nodes that touch only
+ * below some level stay apart, split along the probability valley, so lowering a threshold only
+ * adds findings or grows them. (Before, they were the 26-connected components, which merged as the
+ * threshold fell.) Every cluster at least the size floor is listed, unset at first, and the
+ * annotator decides each one:
  *
  *   accepted   its voxels go into an anatomy's label: the model's own, or another one (reassign)
  *   rejected   a false positive: its voxels become an explicit true negative (REJ)
@@ -25,6 +27,7 @@
  */
 import { CAND, type CaseState, DECIDED, type GrowResult, PREVIEW, type RawCluster, REJ, SEL, type Vec3i } from "./case-state.ts";
 import { codeOf, pLo } from "./quant.ts";
+import { type Basins, buildBasins, findingsAt, groupOf, groupVoxels } from "./basins.ts";
 
 export type Status = "unset" | "accepted" | "rejected";
 
@@ -39,8 +42,12 @@ export interface Check { by: string; at: number; confidence: number | null; time
 export interface Cluster {
   /** Case-wide number of a decided cluster (1, 2, ...); 0 while unset. */
   id: number;
-  /** Stable across recomputes: unset `m<slot>:<peak voxel>`, decided `c<id>`. */
+  /** Stable across recomputes: unset `m<slot>:<its basin's peak voxel>`, decided `c<id>`. */
   key: string;
+  /** Unset: the voxel whose basin it is (the local threshold regrows that basin). */
+  anchor?: number;
+  /** Unset: its voxels where it touches another finding (left out of CAND, so the outlines part). */
+  seam?: Int32Array;
   /** Model slot whose probability formed it; -1 when it was painted by hand. */
   model: number;
   /** Anatomy bit: a decided cluster's class; an unset one's model's own bit. */
@@ -86,7 +93,9 @@ export interface Lifted { cluster: Cluster; old: Uint8Array; before: Cluster[] }
 export const DEFAULT_FLOOR_ML = 0.065;          // a sphere 5 mm across: (pi/6) * 5^3 mm^3
 export const DEFAULT_THRESHOLD_P = 0.5;
 
-interface UnsetCache { version: number; code: number; minVox: number; list: Cluster[]; hidden: number; ms: number; entries: number }
+interface UnsetCache { version: number; code: number; minVox: number; list: Cluster[]; hidden: number; ms: number; entries: number;
+  /** The model's basins are still being built (or rebuilt for a new floor): nothing is listed yet. */
+  pending: boolean }
 
 export class Review {
   /** Per model slot: the global threshold code. */
@@ -97,6 +106,9 @@ export class Review {
   version = 0;
   nextId = 1;
   private cache: (UnsetCache | null)[];
+  /** Per model slot: its basins, built off the page's thread (null until they arrive). */
+  private basins: (Basins | null)[];
+  private waiters: (() => void)[] = [];
   private cand: Int32Array[] = [];
   candModel = -1;
   /** When this session's previous decision (or check) was made; 0 before the first. */
@@ -105,7 +117,32 @@ export class Review {
   constructor(readonly st: CaseState, public user: string) {
     this.thr = st.models.map(() => codeOf(DEFAULT_THRESHOLD_P));
     this.cache = st.models.map(() => null);
+    this.basins = st.models.map(() => null);
   }
+
+  // ── basins ──────────────────────────────────────────────────────────────────
+  /** Model slots whose basins are missing or were built for another floor (to build now). */
+  basinsNeeded(): number[] {
+    const mv = this.minVox();
+    return this.st.models.map((_, m) => m).filter((m) => !this.basins[m] || this.basins[m]!.floorVox !== mv);
+  }
+  /** A model's basins arrived (built for `floorVox`; ignored if the floor has changed since). */
+  setBasins(m: number, B: Basins): boolean {
+    if (B.floorVox !== this.minVox()) return false;
+    this.basins[m] = B;
+    this.cache[m] = null;
+    if (this.ready()) { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
+    return true;
+  }
+  /** Build every needed model's basins on this thread (the tests; a browser without workers). */
+  buildBasinsNow() {
+    for (const m of this.basinsNeeded()) { this.st.sparse[m].rowStart ?? this.st.sparse[m].indexRows(this.st.dims);
+      this.setBasins(m, buildBasins(this.st.sparse[m], this.st.dims, this.minVox())); }
+  }
+  basinsOf(m: number): Basins | null { const B = this.basins[m]; return B && B.floorVox === this.minVox() ? B : null; }
+  ready(): boolean { return this.st.models.every((_, m) => !!this.basinsOf(m)); }
+  /** Resolves when every model's basins are in (a save needs the full lists). */
+  whenReady(): Promise<void> { return this.ready() ? Promise.resolve() : new Promise((r) => this.waiters.push(r)); }
 
   minVox(): number { return Math.max(1, Math.ceil(this.floorMl / this.st.voxelMl - 1e-9)); }
   ml(c: { voxels: Int32Array }): number { return c.voxels.length * this.st.voxelMl; }
@@ -116,30 +153,62 @@ export class Review {
   unset(m: number): UnsetCache {
     const c = this.cache[m], mv = this.minVox(), code = this.thr[m];
     if (c && c.version === this.version && c.code === code && c.minVox === mv) return c;
-    const r = this.st.clustersAt(m, code, mv);
-    const bit = this.st.models[m].bit;
-    const list = r.list.map((x) => this.fromRaw(x, m, bit, code));
-    const out: UnsetCache = { version: this.version, code, minVox: mv, list, hidden: r.hidden, ms: r.ms, entries: r.entries };
+    const B = this.basinsOf(m);
+    if (!B) return { version: this.version, code, minVox: mv, list: [], hidden: 0, ms: 0, entries: 0, pending: true };
+    const st = this.st;
+    const r = findingsAt(B, st.sparse[m], st.seg, st.dims, code, mv);
+    const bit = st.models[m].bit;
+    const list = r.list.map((x) => this.fromRaw(x, m, bit, code, B.peakIdx[x.root], x.seam));
+    const out: UnsetCache = { version: this.version, code, minVox: mv, list, hidden: r.hidden, ms: r.ms, entries: r.entries, pending: false };
     this.cache[m] = out;
     return out;
   }
-  private fromRaw(x: RawCluster, m: number, bit: number, code: number): Cluster {
-    return { id: 0, key: `m${m}:${x.peakIdx}`, model: m, anatomy: bit, status: "unset", voxels: x.voxels, peak: x.peak,
+  private fromRaw(x: RawCluster, m: number, bit: number, code: number, anchor: number, seam: Int32Array): Cluster {
+    return { id: 0, key: `m${m}:${anchor}`, anchor, seam, model: m, anatomy: bit, status: "unset", voxels: x.voxels, peak: x.peak,
       peakIdx: x.peakIdx, lo: x.lo, hi: x.hi, code, local: false, edited: false, added: false, bulk: false, ...UNDECIDED,
       history: [], checks: [] };
   }
 
+  /** The extent of cluster c at a local threshold, inside its own basin (so it never runs into a
+   *  neighbour); null when it has no model, or its basins are not in yet (the editor then grows
+   *  by connectivity, as before). */
+  grower(c: Cluster): Grower | null {
+    const m = c.model;
+    const B = m >= 0 ? this.basinsOf(m) : null;
+    if (!B) return null;
+    const st = this.st, md = st.models[m], sp = st.sparse[m];
+    const anchor = c.anchor ?? c.peakIdx, seed = st.ijkOf(anchor);
+    return (code: number): GrowResult => {
+      const g = groupOf(B, sp, anchor, code);
+      if (g < 0) return st.growUnbounded(m, seed, code);
+      const r = groupVoxels(B, sp, st.seg, st.dims, g, code);
+      return { bit: md.bit, model: md.model, seed, code, peak: r.peak, voxels: r.voxels, count: r.voxels.length,
+        touchesEdge: false, capped: false, box: r.voxels.length ? { lo: r.lo, hi: r.hi } : { lo: seed, hi: seed } };
+    };
+  }
+  /** The listed unset finding of slot m whose basin voxel i is in at code c (a click below the
+   *  threshold on a listed finding's rim), or null. */
+  unsetBasinAt(m: number, i: number, c: number): Cluster | null {
+    const B = this.basinsOf(m);
+    if (!B) return null;
+    const g = groupOf(B, this.st.sparse[m], i, c);
+    if (g < 0) return null;
+    const key = `m${m}:${B.peakIdx[g]}`;
+    return this.unset(m).list.find((x) => x.key === key) ?? null;
+  }
+
   /** What the tab of anatomy `bit` lists: its model's unset clusters, and every decided cluster
    *  of that model or in that anatomy (reassigned ones show in both). */
-  tab(bit: number): { unset: Cluster[]; decided: Cluster[]; hidden: number } {
+  tab(bit: number): { unset: Cluster[]; decided: Cluster[]; hidden: number; pending: boolean } {
     const m = this.st.slotOf(bit);
     const u = this.unset(m);
     const decided = this.decided.filter((c) => c.anatomy === bit || c.model === m);
-    return { unset: u.list, decided, hidden: u.hidden };
+    return { unset: u.list, decided, hidden: u.hidden, pending: u.pending };
   }
-  progress(bit: number): { decided: number; unset: number; total: number } {
+  /** `pending`: the model's findings are not listed yet, so `unset` is not known (0 meanwhile). */
+  progress(bit: number): { decided: number; unset: number; total: number; pending: boolean } {
     const t = this.tab(bit);
-    return { decided: t.decided.length, unset: t.unset.length, total: t.decided.length + t.unset.length };
+    return { decided: t.decided.length, unset: t.unset.length, total: t.decided.length + t.unset.length, pending: t.pending };
   }
 
   // ── the CAND display bit: the current tab's unset clusters ────────────────────
@@ -151,6 +220,8 @@ export class Review {
     this.candModel = m;
     if (m < 0) return;
     for (const c of this.unset(m).list) { st.setBits(c.voxels, CAND, 0); this.cand.push(c.voxels); }
+    // where two findings touch, one of them leaves its seam out, so each draws its own outline
+    for (const c of this.unset(m).list) if (c.seam?.length) st.setBits(c.seam, 0, CAND);
   }
 
   /** Active ms since this session's previous decision or check (or since the session began), and
@@ -331,7 +402,8 @@ export class Review {
   /** The decided cluster (or the current unset one of slot m) containing voxel i. */
   clusterAt(i: number, m: number): Cluster | null {
     const v = this.st.seg[i];
-    const pool = v & DECIDED ? this.decided : v & CAND && m >= 0 ? this.unset(m).list : null;
+    // (an unset finding's seam voxels are not CAND: look in the list for any undecided voxel)
+    const pool = v & DECIDED ? this.decided : m >= 0 ? this.unset(m).list : null;
     if (!pool) return null;
     const [x, y, z] = this.st.ijkOf(i);
     for (const c of pool) {
@@ -402,8 +474,12 @@ export class Review {
   }
 }
 
-/** A cluster being edited: its extent is the PREVIEW bit. The local threshold regrows it from its
- *  model's peak (limited only by the scan edge and by decided voxels); paint adds undecided voxels,
+/** The extent of a cluster at a code (Review.grower). */
+export type Grower = (code: number) => GrowResult;
+
+/** A cluster being edited: its extent is the PREVIEW bit. The local threshold regrows it inside its
+ *  own basin (Review.grower; without basins, from its model's peak, limited only by the scan edge
+ *  and by decided voxels); paint adds undecided voxels,
  *  erase takes voxels away. Painting locks the threshold (the extent is no longer a threshold's).
  *  Its own history (u) undoes strokes and threshold moves while it is open. */
 export class ClusterEdit {
@@ -417,7 +493,8 @@ export class ClusterEdit {
   private hist: ({ kind: "grow"; g: GrowResult | null; code: number } | { kind: "stroke"; idx: Int32Array; had: Uint8Array; locked: boolean })[] = [];
   private stroke: { idx: number[]; had: number[]; seen: Set<number> } | null = null;
 
-  constructor(readonly st: CaseState, readonly cluster: Cluster, readonly lifted: Lifted | null) {
+  constructor(readonly st: CaseState, readonly cluster: Cluster, readonly lifted: Lifted | null,
+    private readonly grower: Grower | null = null) {
     this.m = cluster.model;
     this.seed = st.ijkOf(cluster.peakIdx);
     this.peak = cluster.model >= 0 ? cluster.peak : 0;
@@ -440,7 +517,7 @@ export class ClusterEdit {
   initGrow(code: number) {
     if (this.m < 0 || this.peak <= 0) return;
     this.code = Math.min(code, this.peak);
-    this.showGrow(this.st.growUnbounded(this.m, this.seed, this.code));
+    this.showGrow(this.grow(this.code));
   }
   /** The extent at a local threshold (no-op when the threshold is locked or there is no model). */
   setThreshold(code: number): boolean {
@@ -448,11 +525,12 @@ export class ClusterEdit {
     const c = Math.min(code, this.peak);
     if (c === this.code && this.st.pending) return false;
     this.hist.push({ kind: "grow", g: this.st.pending, code: this.code });
-    const g = this.st.growUnbounded(this.m, this.seed, c);
+    const g = this.grow(c);
     this.code = c;
     this.showGrow(g);
     return true;
   }
+  private grow(c: number): GrowResult { return this.grower ? this.grower(c) : this.st.growUnbounded(this.m, this.seed, c); }
   beginStroke() { this.stroke = { idx: [], had: [], seen: new Set() }; }
   /** One brush dab: paint adds the undecided voxels of `vox` to the extent, erase removes them. */
   dab(vox: Int32Array, erase: boolean): number {

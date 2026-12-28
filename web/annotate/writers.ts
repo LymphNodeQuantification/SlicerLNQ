@@ -30,8 +30,17 @@ function terminology(m: ModelInfo): string {
 export async function segNrrd(
   st: CaseState, bit: number,
 ): Promise<{ bytes: Uint8Array; voxels: number; ml: number; extent: [Vec3i, Vec3i] | null }> {
-  const m = st.models[st.slotOf(bit)];
   const { data, count, lo, hi } = st.binary(bit);
+  const header = segHeader(st, bit, count, lo, hi);
+  const body = await gzip(data);
+  const bytes = new Uint8Array(header.length + body.length);
+  bytes.set(header); bytes.set(body, header.length);
+  return { bytes, voxels: count, ml: count * st.voxelMl, extent: count > 0 ? [lo, hi] : null };
+}
+
+/** The header of an anatomy's .seg.nrrd (its body: the binary mask, gzip). */
+export function segHeader(st: CaseState, bit: number, count: number, lo: Vec3i, hi: Vec3i): Uint8Array {
+  const m = st.models[st.slotOf(bit)];
   const h = st.meta.ct.header;
   const col = m.color.map((c) => (c / 255).toFixed(6)).join(" ");
   const extent = count > 0 ? `${lo[0]} ${hi[0]} ${lo[1]} ${hi[1]} ${lo[2]} ${hi[2]}` : "0 -1 0 -1 0 -1";
@@ -62,11 +71,7 @@ export async function segNrrd(
     "Segmentation_MasterRepresentation:=Binary labelmap",
     "Segmentation_ReferenceImageExtentOffset:=0 0 0",
   ].filter((l): l is string => !!l);
-  const header = new TextEncoder().encode(lines.join("\n") + "\n\n");
-  const body = await gzip(data);
-  const bytes = new Uint8Array(header.length + body.length);
-  bytes.set(header); bytes.set(body, header.length);
-  return { bytes, voxels: count, ml: count * st.voxelMl, extent: count > 0 ? [lo, hi] : null };
+  return new TextEncoder().encode(lines.join("\n") + "\n\n");
 }
 
 /** The rejected-voxel mask (explicit true negatives: model false positives the annotator removed)
@@ -75,6 +80,15 @@ export async function segNrrd(
 export async function rejectedNrrd(st: CaseState): Promise<{ bytes: Uint8Array; voxels: number } | null> {
   const r = st.rejectedMask();
   if (!r) return null;
+  const header = rejectedHeader(st);
+  const body = await gzip(r.data);
+  const bytes = new Uint8Array(header.length + body.length);
+  bytes.set(header); bytes.set(body, header.length);
+  return { bytes, voxels: r.count };
+}
+
+/** The header of the rejected-voxel .seg.nrrd. */
+export function rejectedHeader(st: CaseState): Uint8Array {
   const h = st.meta.ct.header;
   const lines = [
     "NRRD0004",
@@ -88,11 +102,34 @@ export async function rejectedNrrd(st: CaseState): Promise<{ bytes: Uint8Array; 
     "Segmentation_ContainedRepresentationNames:=Binary labelmap|", "Segmentation_MasterRepresentation:=Binary labelmap",
     "Segmentation_ReferenceImageExtentOffset:=0 0 0",
   ].filter((l): l is string => !!l);
-  const header = new TextEncoder().encode(lines.join("\n") + "\n\n");
-  const body = await gzip(r.data);
+  return new TextEncoder().encode(lines.join("\n") + "\n\n");
+}
+
+/**
+ * A .seg.nrrd from its header and its mask as runs ([start, length, ...], ascending; n voxels in
+ * all): the binary mask is made a few MB at a time straight into gzip, so no dense copy of the scan
+ * is ever held. The same bytes as header + gzip(mask).
+ */
+export async function nrrdFromRuns(header: Uint8Array, n: number, runs: ArrayLike<number>): Promise<Uint8Array> {
+  const CH = 1 << 22;
+  let pos = 0, r = 0;
+  const stream = new ReadableStream<BufferSource>({
+    pull(ctl) {
+      if (pos >= n) { ctl.close(); return; }
+      const len = Math.min(CH, n - pos), chunk = new Uint8Array(len);
+      while (r < runs.length && runs[r] + runs[r + 1] <= pos) r += 2;
+      for (let q = r; q < runs.length && runs[q] < pos + len; q += 2) {
+        const s = Math.max(runs[q], pos), e = Math.min(runs[q] + runs[q + 1], pos + len);
+        if (e > s) chunk.fill(1, s - pos, e - pos);
+      }
+      pos += len;
+      ctl.enqueue(chunk);
+    },
+  });
+  const body = new Uint8Array(await new Response(stream.pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
   const bytes = new Uint8Array(header.length + body.length);
   bytes.set(header); bytes.set(body, header.length);
-  return { bytes, voxels: r.count };
+  return bytes;
 }
 
 /** ijk -> LPS mm from the CT geometry (origin + direction * spacing * ijk). */

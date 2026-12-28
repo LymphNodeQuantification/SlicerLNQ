@@ -63,9 +63,9 @@
       <li data-t="title" data-at="985,275">The open finding: its group and decision so far.</li>
       <li data-t="extent" data-at="985,330">Local threshold: this finding's extent only.</li>
       <li data-t="paint erase shape" data-at="985,390">Paint <kbd>b</kbd> · erase <kbd>e</kbd> · disc or sphere brush.</li>
-      <li data-t="conf" data-at="985,447">Optional confidence, 1 low – 5 high: <kbd>⇧1</kbd>–<kbd>5</kbd>.</li>
+      <li data-t="conf" data-at="985,447">Confidence 1–5: <kbd>1</kbd>–<kbd>5</kbd> accept with it; <kbd>⇧</kbd> only sets it.</li>
       <li data-t="accept reject" data-at="985,490"><b>Accept</b> <kbd>⏎</kbd> · <b>Reject</b> (false positive) <kbd>r</kbd>.</li>
-      <li data-t="classes" data-at="985,533">Accept as another group: <kbd>1</kbd>–<kbd>4</kbd>.</li>
+      <li data-t="classes" data-at="985,533">Accept as another group: its button (no key).</li>
       <li data-t="row" data-at="985,720">The list: every finding with its decision and volume.</li>
       <li data-t="banner" data-at="200,790">Banner: what you are doing and its keys.</li>
     </ol>
@@ -85,10 +85,10 @@
     <div>
       <h2>Colours</h2>
       <p class="colors" style="margin:4px 0">
-        <span><span class="sw ax"></span>axillary <kbd>1</kbd></span>
-        <span><span class="sw med"></span>mediastinal <kbd>2</kbd></span><br>
-        <span><span class="sw abd"></span>abdominopelvic <kbd>3</kbd></span>
-        <span><span class="sw ing"></span>inguinal <kbd>4</kbd></span></p>
+        <span><span class="sw ax"></span>axillary</span>
+        <span><span class="sw med"></span>mediastinal</span><br>
+        <span><span class="sw abd"></span>abdominopelvic</span>
+        <span><span class="sw ing"></span>inguinal</span></p>
       <ul class="tight">
         <li><b>Outline</b> in the group's colour: an unset finding.</li>
         <li><b>Filled</b>: accepted (<kbd>o</kbd>: outline only).</li>
@@ -108,12 +108,12 @@
     <li><b>Read the CT</b> (step 1): <kbd>↑</kbd><kbd>↓</kbd>, the wheel or a left-drag. Then <b>Next</b> or <kbd>]</kbd> for step 2.</li>
     <li><b>Set the global threshold</b> so the smallest findings listed still look like plausible nodes: click the first row, <kbd>↓</kbd><kbd>↑</kbd> through the list, <kbd>←</kbd><kbd>→</kbd> to move it.
       Or <b>Ax</b>/<b>Sag</b>/<b>Cor</b> for the <b>mosaic</b> (every finding side by side) and drag it there.</li>
-    <li><b>Decide each finding</b>: <kbd>n</kbd> opens the next unset one. Node of this group → <kbd>⏎</kbd>. Not a node → <kbd>r</kbd>.
-      Another group → <kbd>1</kbd>–<kbd>4</kbd>. Unsure? <kbd>⇧1</kbd>–<kbd>5</kbd> first. Next opens by itself.</li>
+    <li><b>Decide each finding</b>: <kbd>n</kbd> opens the next unset one. Node of this group → <kbd>1</kbd>–<kbd>5</kbd> (how sure) or <kbd>⏎</kbd>.
+      Not a node → <kbd>r</kbd>. Another group → its button. Next opens by itself.</li>
     <li><b>Badly off?</b> Fix the extent first: the local threshold, or paint <kbd>b</kbd> / erase <kbd>e</kbd>. Then decide.</li>
     <li><b>Missed node?</b> Click it: a finding grows from the model's probability there (none: <kbd>b</kbd> paints one).</li>
     <li><b>Mark complete</b> when the step has nothing unset (<b>Accept the rest</b> if the remainder are fine; <kbd>u</kbd> undoes). <b>Next</b>.</li>
-    <li><b>Save &amp; next.</b> Or <b>Save</b> (<kbd>s</kbd>) and come back later: every decision reloads.</li>
+    <li><b>Save &amp; next</b> (the next case sends it). Or <b>Save</b> (<kbd>s</kbd>). A failed save is kept and resent.</li>
   </ol>
 
   <div class="cols">
@@ -145,8 +145,8 @@
       <tr><td>click</td><td>open a finding (list, view or 3D)</td></tr>
       <tr><td><kbd>⏎</kbd> (or <kbd>a</kbd>)</td><td>accept, in this model's group</td></tr>
       <tr><td><kbd>r</kbd></td><td>reject: a false positive</td></tr>
-      <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>accept as that group</td></tr>
-      <tr><td><kbd>⇧1</kbd>–<kbd>5</kbd></td><td>confidence 1 low – 5 high (optional)</td></tr>
+      <tr><td><kbd>1</kbd>–<kbd>5</kbd></td><td>accept, confidence 1 low–5 high</td></tr>
+      <tr><td><kbd>⇧1</kbd>–<kbd>5</kbd></td><td>confidence only</td></tr>
       <tr><td><kbd>esc</kbd></td><td>back out: stroke, brush, then close (Back)</td></tr>
       <tr class="grp"><td colspan="2">Adjust</td></tr>
       <tr><td>local threshold</td><td>left = bigger, right = smaller</td></tr>

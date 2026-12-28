@@ -681,6 +681,39 @@ export class CaseState {
     return count ? { data, count } : null;
   }
 
+  /**
+   * One pass over the labels for a save: per anatomy bit (0..3), and for REJ (index 4), the voxels
+   * as runs [start, length, ...] in index order (a run never crosses a row), their count and box.
+   * The same voxels as binary() / rejectedMask(), without a dense mask per anatomy: the bytes of the
+   * .seg.nrrd are made from the runs when the save is sent (writers.ts nrrdFromRuns).
+   */
+  maskRuns(): MaskRuns[] {
+    const masks = [1, 2, 4, 8, REJ];
+    const out: MaskRuns[] = masks.map(() => ({ runs: [], count: 0, lo: [Infinity, Infinity, Infinity], hi: [-1, -1, -1] }));
+    const start = new Int32Array(5).fill(-1);
+    const [dx, dy, dz] = this.dims, seg = this.seg, KEEP_BITS = ANAT_MASK | REJ;
+    for (let z = 0; z < dz; z++) for (let y = 0; y < dy; y++) {
+      const base = (z * dy + y) * dx;
+      const close = (k: number, xe: number) => {
+        const o = out[k], xs = start[k], len = xe - xs + 1;
+        o.runs.push(base + xs, len); o.count += len;
+        if (xs < o.lo[0]) o.lo[0] = xs; if (xe > o.hi[0]) o.hi[0] = xe;
+        if (y < o.lo[1]) o.lo[1] = y; if (y > o.hi[1]) o.hi[1] = y;
+        if (z < o.lo[2]) o.lo[2] = z; if (z > o.hi[2]) o.hi[2] = z;
+      };
+      let prev = 0;
+      for (let x = 0; x < dx; x++) {
+        const v = seg[base + x] & KEEP_BITS;
+        if (v === prev) continue;
+        const ch = v ^ prev;
+        for (let k = 0; k < 5; k++) if (ch & masks[k]) { if (v & masks[k]) start[k] = x; else close(k, x - 1); }
+        prev = v;
+      }
+      if (prev) for (let k = 0; k < 5; k++) if (prev & masks[k]) close(k, dx - 1);
+    }
+    return out;
+  }
+
   /** Binary mask of one anatomy (what is saved as that anatomy's .seg.nrrd body). */
   binary(bit: number): { data: Uint8Array; count: number; lo: Vec3i; hi: Vec3i } {
     const mask = 1 << bit, data = new Uint8Array(this.n);
@@ -701,7 +734,8 @@ export class CaseState {
 
 let LOGIT: Float32Array | null = null;
 /** log10(p / (1 - p)) at p = p_lo(code), for every code (0 -> very negative). */
-function logitTable(): Float32Array {
+/** log10-odds of each code (p clamped below 1 - 1e-7). */
+export function logitTable(): Float32Array {
   if (LOGIT) return LOGIT;
   LOGIT = new Float32Array(65536);
   const S = 65534 / 8;
@@ -712,6 +746,9 @@ function logitTable(): Float32Array {
   }
   return LOGIT;
 }
+
+/** A label's voxels as runs (CaseState.maskRuns). */
+export interface MaskRuns { runs: number[]; count: number; lo: Vec3i; hi: Vec3i }
 
 /** One connected component of a model's thresholded probability (CaseState.clustersAt). */
 export interface RawCluster {
