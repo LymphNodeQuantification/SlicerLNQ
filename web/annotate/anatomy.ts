@@ -13,7 +13,8 @@
  * Two flags per finding:
  *   region   most of it (>= REGION_FRAC) lies in another group's region: "⚠ ing. region"
  *   overlap  a share (>= OVERLAP_FRAC) of it lies INSIDE a structure that is not a node (bone,
- *            vessel, heart, muscle, lung, airway, nervous), counting only voxels whose six
+ *            vessel, heart, muscle, lung, airway, nervous; breast and fluid from the extra tasks:
+ *            the axillary tail, pericardial fluid in the recesses), counting only voxels whose six
  *            neighbours have the same label (the segmentation is 1.5 mm: its rim is uncertain)
  *
  * The segmentation is a help, not the truth: it has no lymph-node label (Steve, 2026-12-28). So only an
@@ -28,7 +29,7 @@ import type { Vec3i } from "./case-state.ts";
 
 export const REGION_FRAC = 0.5;
 export const OVERLAP_FRAC = 0.3;
-export const NOT_NODE = new Set(["bone", "vessel", "heart", "muscle", "lung", "airway", "nervous"]);
+export const NOT_NODE = new Set(["bone", "vessel", "heart", "muscle", "lung", "airway", "nervous", "breast", "fluid"]);
 /** The region mix-ups worth a flag (the rest are notes): the two groups in fat by a long bone. */
 const FLAG_PAIRS = new Set(["axillary|inguinal", "inguinal|axillary"]);
 const WHERE: Record<string, string> = {
@@ -194,7 +195,8 @@ export function anatomyAt(A: Anatomy, i: number): { label: number; name: string 
 }
 
 /** An RGBA colour per label (256 x 4), by what the structure is: bone ivory, arteries red, veins blue,
- *  heart dark red, organs browns, gut ochre, muscle rose, lung pale blue, airway cyan, nervous violet;
+ *  heart dark red, organs browns, gut ochre, muscle rose, lung pale blue, airway cyan, nervous violet,
+ *  breast pink, fluid aqua;
  *  each label a little different from its neighbours. Alpha is the caller's. */
 export function anatomyColors(A: Anatomy): Uint8Array {
   const lut = new Uint8Array(256 * 4);
@@ -209,7 +211,8 @@ export function anatomyColors(A: Anatomy): Uint8Array {
     const [h, s, li] = cat === "bone" ? [45 + j, 0.35, 0.8] : cat === "vessel" ? (vein ? [215 + 2 * j, 0.7, 0.55] : [5 + j, 0.75, 0.55])
       : cat === "heart" ? [355, 0.6, 0.45] : cat === "organ" ? [25 + 3 * j, 0.55, 0.55] : cat === "gut" ? [40 + 2 * j, 0.7, 0.55]
       : cat === "muscle" ? [345 + j, 0.45, 0.5] : cat === "lung" ? [195 + j, 0.5, 0.75] : cat === "airway" ? [180, 0.6, 0.6]
-      : cat === "nervous" ? [275 + j, 0.45, 0.65] : [120 + 4 * j, 0.35, 0.55];
+      : cat === "nervous" ? [275 + j, 0.45, 0.65] : cat === "breast" ? [325, 0.55, 0.78] : cat === "fluid" ? [172, 0.55, 0.62]
+      : [120 + 4 * j, 0.35, 0.55];
     const [r, g, b] = hsl(((h % 360) + 360) % 360, s, li);
     lut.set([r, g, b, 255], l * 4);
   }

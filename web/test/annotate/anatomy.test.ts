@@ -23,7 +23,8 @@ function synthetic(): { labels: Uint8Array; regions: Uint8Array; rdims: Vec3i; d
   const regions = new Uint8Array(rdims[0] * rdims[1] * rdims[2]);
   for (let z = 0; z < 10; z++) for (let y = 0; y < 15; y++) for (let x = 0; x < 20; x++) regions[(z * 15 + y) * 20 + x] = x < 10 ? 4 : 1;
   const doc: AnatomyDoc = { schema: 1, case_id: "SYN", tool: "TotalSegmentator", version: "2.18.0", created_at: "", tasks: ["total"],
-    labels: { file: "anat-total.nrrd", sha256: "aaaaaaaaaaaaaaaa", names: { "7": "aorta", "8": "iliac_artery_left", "9": "small_bowel" }, categories: { "7": "vessel", "8": "vessel", "9": "gut" } },
+    labels: { file: "anat-total.nrrd", sha256: "aaaaaaaaaaaaaaaa", names: { "7": "aorta", "8": "iliac_artery_left", "9": "small_bowel", "142": "breast" },
+      categories: { "7": "vessel", "8": "vessel", "9": "gut", "142": "breast" } },
     regions: { file: "anat-regions.nrrd", sha256: "bbbbbbbbbbbbbbbb", factor: [2, 2, 2], names: { "1": "axillary", "2": "mediastinal", "3": "abdominopelvic", "4": "inguinal" }, rules: "v1" } };
   return { labels, regions, rdims, doc };
 }
@@ -101,6 +102,7 @@ Deno.test("loadAnatomy: none (404) and a grid that does not fit are null, never 
   assertEquals(ok!.regionBit.slice(1, 5), [0, 1, 2, 3]);
   assertEquals(ok!.notNode[7], true);
   assertEquals(!!ok!.notNode[9], false, "bowel: never flagged (the segmentation takes in nodes beside it)");
+  assertEquals(ok!.notNode[142], true, "the breast (an extra task): a note, like a muscle");
   assertEquals(await loadAnatomy(get({}), "x/SYN", DIMS, (n) => BITS[n] ?? -1), null, "no anatomy.json: null");
   assertEquals(await loadAnatomy(get(files), "x/SYN", [40, 30, 21], (n) => BITS[n] ?? -1), null, "another grid: null");
   assertEquals(await loadAnatomy(get({ "anatomy.json": "{not json" }), "x/SYN", DIMS, (n) => BITS[n] ?? -1), null, "bad json: null");

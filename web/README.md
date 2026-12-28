@@ -287,7 +287,9 @@ which writes them into the served payload folder a case at a time, plus `anatomy
   no button): the abdominopelvic / inguinal line is the inguinal ligament, which CT does not show, and the
   findings flagged there in the first 46 cases sit beside the vein TotalSegmentator still calls iliac.
 - **Overlap** (always a note): ≥ 30 % of a finding inside a bone, vessel, the heart, a muscle, a lung, the
-  airway or the spinal cord, counting only voxels whose six neighbours share the label (the 1.5 mm rim is
+  airway, the spinal cord, the breast or pleural/pericardial fluid (the last three, and the pectoralis,
+  serratus and latissimus, come from the free TS tasks `abdominal_muscles`, `breasts` and
+  `pleural_pericard_effusion`, merged into `anat-total.nrrd` at ids 120 and up where `total` has nothing), counting only voxels whose six neighbours share the label (the 1.5 mm rim is
   uncertain); that structure is outlined, dotted cyan. Bowel and solid organs are not flagged:
   TotalSegmentator has no node label, and on Steve's first reads every such "overlap" (small bowel, duodenum,
   pancreas) was a node it had taken in (2026-12-28: 66 of 81 overlaps in 46 cases were bowel or organs).
