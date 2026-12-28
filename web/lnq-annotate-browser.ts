@@ -26,7 +26,7 @@ import { attachSliceControls } from "@slicerlive/render/demos/slice-control.ts";
 import { drawCross } from "@slicerlive/render/demos/crosshair.ts";
 import { patientToTextureFromIjkToRAS, volumeAABBFromIjkToRAS, type Vec3 } from "@slicerlive/render/mat4.ts";
 import { CT_PRESETS } from "./lnq-review-scene.ts";
-import { CAND, CaseState, DECIDED, type Meta, PREVIEW, REJ, type Vec3i } from "./annotate/case-state.ts";
+import { ANAT_MASK, CAND, CaseState, DECIDED, type Meta, PREVIEW, REJ, type Vec3i } from "./annotate/case-state.ts";
 import { createCtTextureFromHalf, LabelTexture, takeChangedBox } from "./annotate/gpu-volumes.ts";
 import { halfToFloat } from "./annotate/half.ts";
 import { openCase, type PrefetchState, prefetchCase, pruneCache } from "./annotate/prep-client.ts";
@@ -498,6 +498,7 @@ async function main() {
         const p = slice.rasToView(o, off[o], edit.ras, c.width / c.height);
         drawCross(ctx, p.u * c.width, p.v * c.height, { color: "rgba(255,255,255,0.85)", size: 14, gap: 7 });
       }
+      drawNear(o, ctx, c.width, c.height);
       drawAnts(o, ctx, c.width, c.height);
       drawBrush(o, ctx, c.width, c.height);
     }
@@ -593,6 +594,41 @@ async function main() {
       ctx.font = `${15 * dpr}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.fillText("this slice has not arrived yet", W / 2, H / 2);
+    }
+    ctx.restore();
+  };
+  // another class's claim next to the open finding (Steve, 2026-12-28): a tab draws only its own
+  // class, so voxels accepted as another class (or rejected from another model's list) next to the
+  // finding are shaded in that class's colour (red: rejected), and the editor offers to take them over
+  let nearKey = "", nearList: Cluster[] = [];
+  const nearNow = (): Cluster[] => {
+    if (!edit || typeof tab !== "number") return [];
+    const key = `${edit.c.key}:${extentVoxels()}:${editStamp}:${rv.version}:${edit.bit}`;
+    if (key !== nearKey) { nearKey = key; nearList = rv.touching(edit.ce.voxels(), edit.bit, edit.c.model); }
+    return nearList;
+  };
+  const nearCache: Partial<Record<Orientation, { key: string; k: number; parts: { loops: Loops; col: number[] }[] }>> = {};
+  const drawNear = (o: Orientation, ctx: CanvasRenderingContext2D, W: number, H: number) => {
+    const near = nearNow();
+    if (!near.length) return;
+    const k = sliceIndex(o);
+    let c = nearCache[o];
+    if (!c || c.key !== nearKey || c.k !== k) {
+      const parts = near.slice(0, 6).map((n) => ({
+        loops: loopsIn(NORMAL_AXIS[o], k, n.lo, n.hi, n.status === "accepted" ? (v) => (v & (1 << n.anatomy)) !== 0
+          : (v) => (v & REJ) !== 0 && (v & ANAT_MASK) === 0),
+        col: n.status === "accepted" ? anatColor(n.anatomy) : [255, 70, 80] }));
+      c = nearCache[o] = { key: nearKey, k, parts };
+    }
+    const dpr = W / Math.max(1, ov[o].clientWidth);
+    ctx.save();
+    ctx.lineJoin = "round";
+    for (const p of c.parts) {
+      if (!p.loops.loops.length) continue;
+      const path = pathOf(o, p.loops, W, H), [r, g, b] = p.col;
+      ctx.fillStyle = `rgba(${r},${g},${b},0.35)`; ctx.fill(path, "evenodd");
+      ctx.lineWidth = 3 * dpr; ctx.strokeStyle = "rgba(0,0,0,0.6)"; ctx.stroke(path);
+      ctx.lineWidth = 1.6 * dpr; ctx.strokeStyle = `rgb(${r},${g},${b})`; ctx.stroke(path);
     }
     ctx.restore();
   };
@@ -980,6 +1016,15 @@ async function main() {
     if (c.model >= 0 && c.model !== slot) return `<span class="st-acc">✓ from ${short(models[c.model].anatomy)}</span>`;
     return `<span class="st-acc">✓ accepted</span>`;
   };
+  /** An unset row's largest neighbour that another class holds (cached per decision version). */
+  const heldCache = new Map<string, Cluster | null>();
+  let heldVersion = -1;
+  const touchingOf = (c: Cluster, bit: number): Cluster | null => {
+    if (heldVersion !== rv.version) { heldCache.clear(); heldVersion = rv.version; }
+    const k = `${c.key}:${bit}:${c.voxels.length}`;
+    if (!heldCache.has(k)) heldCache.set(k, rv.touching(c.voxels, bit, c.model)[0] ?? null);
+    return heldCache.get(k)!;
+  };
   const renderList = () => {
     if (typeof tab !== "number") return;
     const bit = tab, body = $("c-body");
@@ -1001,10 +1046,14 @@ async function main() {
       const ml = rv.ml(c);
       const flags = [ml >= LARGE_ML ? "≥50 mL" : "", c.edited ? "edited" : "", c.added ? "added" : "", c.bulk ? "bulk" : "", c.local ? "local thr" : "",
         c.confidence ? `conf ${c.confidence}` : "", c.checks.length ? "agreed" : "", overridden(c) ? `overrode ${overridden(c)!.by}` : ""].filter(Boolean).join(" · ");
-      tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""} — click to open`;
+      const rival = rv.rivals(c)[0];
+      const rivalTxt = rival ? `the ${models[rival.slot].anatomy} model is at least as sure here (p ${fmtP(pLo(rival.code))})` : "";
+      const held = c.status === "unset" ? touchingOf(c, bit) : null;
+      const heldTxt = held ? `touches #${held.id}, ${fmtMl(rv.ml(held))} mL ${held.status === "accepted" ? `accepted as ${anatName(held.anatomy)}` : "rejected from another list"}: open it to see` : "";
+      tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""}${rival ? ` · ⚠ ${rivalTxt}` : ""}${held ? ` · ⚠ ${heldTxt}` : ""} — click to open`;
       tr.innerHTML = `<td class="muted">${c.id ? `#${c.id}` : "·"}</td><td>${chipOf(c, bit)}</td>
         <td style="text-align:right">${fmtMl(ml)} mL</td>
-        <td class="flag">${flags}</td>
+        <td class="flag">${rival ? `<span class="warn" title="${rivalTxt}: check the class">⚠ ${short(models[rival.slot].anatomy)}</span>${flags || held ? " · " : ""}` : ""}${held ? `<span class="warn" title="${heldTxt}">⚠ touches ${held.status === "accepted" ? short(anatName(held.anatomy)) : "rejected"}</span>${flags ? " · " : ""}` : ""}${flags}</td>
         <td style="text-align:right"><button data-acc title="accept">✓</button> <button data-rej title="reject: a false positive">✗</button></td>`;
       tr.onclick = (ev) => { if (!(ev.target as HTMLElement).closest("button")) openCluster(c); };
       (tr.querySelector("button[data-acc]") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); quickDecide(c, "accepted"); };
@@ -1190,13 +1239,42 @@ async function main() {
       : e.ce.locked ? "Extent painted: the local threshold no longer applies (u undoes the strokes)."
       : `${from ? `${from} model` : ""} peak p ${fmtP(pLo(e.ce.peak))} · <span class="ants" style="border:1px dashed #fff;padding:0 3px">dashes</span> = its extent` +
         (ml >= LARGE_ML ? ` · <span class="warn">${fmtMl(ml)} mL: check it is not a false positive (it may be a real bulky conglomerate)</span>` : "");
+    // another model at least as sure: the class may be wrong (Steve, 2026-12-28)
+    const rivals = c.status === "unset" || c.status === "accepted" ? rv.rivals(c) : [];
+    if (rivals.length) {
+      const r = rivals[0], ra = models[r.slot].anatomy;
+      $("e-note").insertAdjacentHTML("beforeend", `<br><span class="warn">⚠ The ${ra} model is at least as sure here (p ${fmtP(pLo(r.code))};
+        ${anatName(c.anatomy)} model p ${fmtP(pLo(r.own))}). If it is ${/^[aeiou]/.test(ra) ? "an" : "a"} ${ra} node, accept it as ${short(ra)} below.</span>`);
+    }
+    // decided voxels of another class touching it: say so, and offer to make them this class
+    const near = nearNow(), ne = $("e-near");
+    ne.style.display = near.length ? "block" : "none";
+    ne.innerHTML = "";
+    for (const n of near.slice(0, 3)) {
+      const d = document.createElement("div");
+      const ncol = n.status === "accepted" ? hex(anatColor(n.anatomy)) : "#ff6b75";
+      const what = n.status === "accepted" ? `accepted as <b>${anatName(n.anatomy)}</b>`
+        : `rejected from the ${n.model >= 0 ? short(models[n.model].anatomy) : "painted"} list`;
+      d.innerHTML = `<span class="sw" style="background:${ncol}"></span> touches <b>#${n.id}</b> · ${fmtMl(rv.ml(n))} mL ${what}${n.by && n.by !== cfg.user ? ` by ${escHtml(n.by)}` : ""}
+        <span class="muted">(shaded)</span> `;
+      const b = document.createElement("button");
+      b.textContent = n.status === "accepted" ? `Make it ${short(anatName(e.bit))}` : `Accept it as ${short(anatName(e.bit))}`;
+      b.title = `#${n.id} becomes ${anatName(e.bit)}, joining this node (one undo step: esc, then u)`;
+      b.onclick = () => { b.blur(); takeOver(n); };
+      d.appendChild(b);
+      ne.appendChild(d);
+    }
+    if (near.length > 3) ne.insertAdjacentHTML("beforeend", `<div class="muted">… and ${near.length - 3} more</div>`);
     const cls = $("e-class");
     cls.innerHTML = `<span class="muted">accept as</span>`;
     for (const md of models) {
       const b = document.createElement("button");
       b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${short(md.anatomy)}`;
       b.classList.toggle("on", md.bit === e.bit);
-      b.title = md.bit === e.bit ? `accept this finding as ${md.anatomy} (⏎, or 1–5 with a confidence)` : `accept this finding as ${md.anatomy} instead (reassign)`;
+      const hint = rivals.some((r) => models[r.slot].bit === md.bit);
+      b.classList.toggle("hint", hint);
+      b.title = md.bit === e.bit ? `accept this finding as ${md.anatomy} (⏎, or 1–5 with a confidence)`
+        : `accept this finding as ${md.anatomy} instead (reassign)${hint ? ` — the ${md.anatomy} model is at least as sure here` : ""}`;
       b.onclick = () => { b.blur(); accept(md.bit); };
       cls.appendChild(b);
     }
@@ -1381,6 +1459,34 @@ async function main() {
     afterDecision();
   };
   const afterDecision = () => { markUnsaved(); refreshCand(); renderPanel(); fill3d(); drawAll(); };
+  /** "Make it <class>": a decided neighbour of the open finding that another class holds becomes the
+   *  open finding's class (one undo step: esc, then u). The open finding stays open; a decided one
+   *  is closed and reopened around it, so its own undo stays whole. */
+  const takeOver = (nb: Cluster) => {
+    const e = edit;
+    if (!e) return;
+    const bit = e.bit, key = e.c.key;
+    const run = () => {
+      const cur = rv.decided.find((x) => x.id === nb.id);
+      if (!cur) return null;
+      const d = rv.decide(cur, cur.voxels, "accepted", bit, { lifted: rv.lift(cur) });
+      st.log("take-over", { id: nb.id, was: nb.status === "accepted" ? anatName(nb.anatomy) : "rejected", to: anatName(bit), next_to: key });
+      return d;
+    };
+    let d: Cluster | null;
+    if (e.lifted) {
+      if (editChanged()) { toast("Accept, reject or go Back (esc) first: this finding has changes"); return; }
+      back();
+      d = run();
+      const again = rv.decided.find((x) => x.key === key);
+      markUnsaved(); refreshCand();
+      if (again) openCluster(again); else { renderPanel(); fill3d(); drawAll(); }
+    } else {
+      d = run();
+      afterDecision();
+    }
+    if (d) toast(`#${d.id} (${fmtMl(rv.ml(d))} mL) is now ${anatName(bit)}${nb.by && nb.by !== cfg.user ? `, over ${nb.by}'s decision` : ""} — esc, then u, undoes`);
+  };
   /** Open the next (dir 1) or previous (-1) unset cluster in the list order, from position `from`. */
   const advance = (from: number, dir = 1) => {
     if (typeof tab !== "number") return;
@@ -2742,6 +2848,12 @@ async function main() {
     },
     stepCluster, overlaysHidden: () => overlaysHidden, toggleOverlays,
     candLoops: (o: Orientation = "axial") => loopsOf(o, candCache, candStamp, candBox, CAND)?.loops.length ?? 0,
+    /** Another class's decided clusters touching the open finding (ids), its dashed loops on view o, and a take-over. */
+    near: () => nearNow().map((c) => ({ id: c.id, status: c.status, anatomy: c.anatomy, model: c.model, voxels: c.voxels.length })),
+    nearLoops: (o: Orientation = "axial") => { drawAll(); return (nearCache[o]?.parts ?? []).reduce((n, p) => n + p.loops.loops.length, 0); },
+    takeOver: (id: number) => { const c = nearNow().find((x) => x.id === id); if (c) takeOver(c); return !!c; },
+    rivals: (key: string) => { const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : null;
+      return c ? rv.rivals(c).map((r) => ({ anatomy: models[r.slot].anatomy, p: pLo(r.code), own: pLo(r.own) })) : null; },
     antsLoops: (o: Orientation = "axial") => antsOf(o)?.loops.length ?? 0,
     probeText: (o: Orientation = "axial") => $("p-" + o).textContent, step: (k: number) => step("axial", k), sliceIndex: () => sliceIndex("axial"),
     /** Page (CSS px) position of a voxel in a view: the user-guide screenshots point arrows at it. */

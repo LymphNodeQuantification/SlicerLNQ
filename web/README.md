@@ -243,6 +243,8 @@ unset clusters (display only).
     # failed save kept + the alert + the browser's copy + Retry (refuses unless the server's db IS --local-conf's)
     deno run -A --no-check web/test/annotate-saves.ts http://localhost:8792 --save --local-conf LOCAL.conf
     deno run -A --no-check web/test/basin-eval.ts MED_LYMPH_025 MED_LYMPH_087   # basins vs components: counts, drops, splits, timing
+    # another group's claim, replaying MED_LYMPH_006 (never saves): the ⚠ flags, the shaded neighbour, Make it inguinal, undo
+    deno run -A --no-check web/test/annotate-classes.ts http://localhost:8792
     # the CT arriving slab by slab: a dev server holding each range response 150 ms (and one ignoring ranges)
     deno run -A --config web/deno.json web/serve.ts --port 8797 --db lnq-dev --range-delay-ms 150
     deno run -A --no-check web/test/annotate-slabs.ts http://localhost:8797
@@ -258,6 +260,20 @@ unset clusters (display only).
 Results as of 2026-12-24: all of the above pass. `clustersAt` matches SimpleITK on 395
 components; on MED_LYMPH_087 a whole-scan labelling takes at most 174 ms (abdominopelvic at
 p ≥ 1e-6, 11 M voxels), and its 4 L cluster equals a dense BFS exactly.
+
+**Another group's claim on a node (2026-12-28).** Each step draws only its own group, so a node
+whose other part was decided in an earlier step looked unfinished (Steve's MED_LYMPH_006: the
+axillary model fires on an inguinal node in the groin, and step 2 accepted that part as axillary).
+`Review.touching(voxels, bit, m)` lists the decided clusters next to a finding that another group
+holds (accepted as another anatomy, or rejected from another model's list); `Review.rivals(c)` lists
+the other models at least as sure as the cluster's class model over its voxels (and at p ≥ 0.5).
+- List rows: **⚠ inguinal** (a rival model) and **⚠ touches axillary** (a held neighbour).
+- The editor says the same. A rival's class button gets a dashed outline. The held neighbour is shaded
+  in its group's colour (red: rejected) in the views, with **Make it inguinal**: that whole decided cluster
+  becomes the open finding's group (`rv.decide` with `lift`, one undo step: esc, then u). An open decided
+  finding is closed and reopened around it.
+- Note: a finding whose basin peak voxel is already decided is not listed again at all, so when
+  another group holds a whole node, the rival flag in the earlier step is the only hint.
 
 **Reader studies (2026-12-25).** `config.readers[user] = {label, projects}` gives a reader projects
 of their own. A signed-in user listed there saves into those projects instead of the main round's,
@@ -281,7 +297,8 @@ confidence (shift+1..5). The **Decisions** tab lists them in the order made, fil
 **Not yet:**
 - Splitting nodes the model fused with no probability dip between them (a shape-based split); the
   basins only split along dips.
-- Landmark-based class suggestion (e.g. TotalSegmentator bones: femur versus scapula).
+- Landmark-based class suggestion and anatomy-overlap flags from a whole-body segmentation
+  (TotalSegmentator `total`, MOOSE as the cross-check): proposed 2026-12-28, not built.
 - Re-import of the earlier tool's practice saves, if they turn out to be worth keeping.
 - Desktop-Slicer load check of the written `.seg.nrrd`/`.mrk.json`.
 - Moving the generic pieces into SlicerLive (Phase C).

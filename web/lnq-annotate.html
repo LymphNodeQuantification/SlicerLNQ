@@ -94,6 +94,9 @@
   .readout b { color:var(--ink); }
   .muted { color:var(--dim); font-size:11px; }
   .warn { color:var(--warn); font-size:12px; }
+  #e-near { margin-top:5px; font-size:12px; line-height:1.9; color:var(--warn); }
+  #e-near button { margin-left:4px; }
+  #e-class button.hint { outline:1px dashed var(--warn); outline-offset:1px; }
   kbd { background:#1d2634; border:1px solid var(--line); border-radius:3px; padding:0 4px; font-size:10px; color:var(--ink); }
   /* the six steps of a case, numbered, in order (a ▸ between them), then Next and Decisions */
   #tabs { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); column-gap:11px; row-gap:5px; margin-bottom:6px; }
@@ -252,6 +255,7 @@
         <div class="readout" style="margin-top:4px"><span title="this finding's own threshold (the global one sets them all)">local threshold · this finding <b id="ext-v">—</b></span><span id="ext-size">—</span></div>
         <input type="range" id="extent" min="0" max="1000" value="500" title="this finding's own, LOCAL threshold: the dashed outline shows its extent">
         <div id="e-note" class="muted"></div>
+        <div id="e-near" style="display:none"></div>
         <div id="e-who" style="display:none"></div>
         <div class="row" style="margin-top:6px;flex-wrap:nowrap">
           <button id="b-paint" title="b: paint into this finding">Paint <kbd>b</kbd></button>

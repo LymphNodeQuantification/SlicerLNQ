@@ -413,6 +413,59 @@ export class Review {
     return null;
   }
 
+  // ── another class's claim (Steve, 2026-12-28) ──────────────────────────────────
+  // A tab draws only its own class, so a node whose other half was accepted as another class (or
+  // rejected from another model's list) looked unfinished: MED_LYMPH_006's inguinal node, half of it
+  // accepted as axillary in step 2 because the axillary model fires in the groin too.
+
+  /** Decided clusters next to `voxels` (ascending) that another class holds: accepted as an anatomy
+   *  other than `bit`, or rejected from a model other than slot `m`. Largest first. */
+  touching(voxels: Int32Array, bit: number, m: number): Cluster[] {
+    const st = this.st, [dx, dy, dz] = st.dims, sxy = dx * dy;
+    const out: Cluster[] = [], seen: Cluster[] = [];
+    const look = (j: number) => {
+      if (!(st.seg[j] & DECIDED) || has(voxels, j)) return;
+      for (const c of seen) if (has(c.voxels, j)) return;
+      const c = this.clusterAt(j, -1);
+      if (!c) return;
+      seen.push(c);
+      if (c.status === "accepted" ? c.anatomy !== bit : c.model !== m) out.push(c);
+    };
+    for (let k = 0; k < voxels.length; k++) {
+      const i = voxels[k], x = i % dx, y = Math.floor(i / dx) % dy, z = Math.floor(i / sxy);
+      if (x > 0) look(i - 1);
+      if (x < dx - 1) look(i + 1);
+      if (y > 0) look(i - dx);
+      if (y < dy - 1) look(i + dx);
+      if (z > 0) look(i - sxy);
+      if (z < dz - 1) look(i + sxy);
+    }
+    return out.sort((a, b) => b.voxels.length - a.voxels.length);
+  }
+
+  private rivalCache = new Map<string, { slot: number; code: number; own: number }[]>();
+  /** Other models at least as sure as this cluster's class model over its voxels (and at p >= 0.5):
+   *  a hint that the class is wrong. Rejected clusters have none. Strongest first. */
+  rivals(c: Cluster): { slot: number; code: number; own: number }[] {
+    if (c.status === "rejected" || !c.voxels.length) return [];
+    const st = this.st, cls = st.slotOf(c.anatomy);
+    const key = `${c.key}:${c.anatomy}:${c.voxels.length}:${c.voxels[0]}`;
+    const hit = this.rivalCache.get(key);
+    if (hit) return hit;
+    const own = c.status === "unset" && c.model === cls ? c.peak : st.peakIn(cls, c.voxels).code;
+    const floor = Math.max(own, codeOf(0.5));
+    const out: { slot: number; code: number; own: number }[] = [];
+    st.models.forEach((_, s) => {
+      if (s === cls) return;
+      const p = st.peakIn(s, c.voxels).code;
+      if (p >= floor) out.push({ slot: s, code: p, own });
+    });
+    out.sort((a, b) => b.code - a.code);
+    if (this.rivalCache.size > 5000) this.rivalCache.clear();
+    this.rivalCache.set(key, out);
+    return out;
+  }
+
   // ── saving ──────────────────────────────────────────────────────────────────
   /** Every decision of the case, with each cluster's voxels as runs: [start, length, ...]. */
   serialize(): ReviewDoc {

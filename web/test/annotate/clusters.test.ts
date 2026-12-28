@@ -416,3 +416,57 @@ Deno.test("a save's labels as runs: the same voxels as the dense masks, and the 
   const rd = (await rejectedNrrd(st))!, rr = await nrrdFromRuns(rejectedHeader(st), N, m[4].runs);
   assertEquals(await gunzip(split(rr)[1]), await gunzip(split(rd.bytes)[1]), "the same rejected mask");
 });
+
+// ── another class's claim (Steve, 2026-12-28: MED_LYMPH_006's inguinal node, half accepted as axillary) ──
+function ballField(cx: number, cy: number, cz: number, r: number, pk: number): Float32Array {
+  const p = new Float32Array(N);
+  for (let z = 0; z < DIMS[2]; z++) for (let y = 0; y < DIMS[1]; y++) for (let x = 0; x < DIMS[0]; x++) {
+    const d = Math.hypot(x - cx, y - cy, z - cz);
+    if (d <= r) p[idx(x, y, z)] = pk * (1 - 0.05 * d / r);
+  }
+  return p;
+}
+/** Axillary (slot 0) fires on part of an inguinal (slot 3) node, a little less sure than the inguinal model. */
+function contested() {
+  const none = new Float32Array(N);
+  // (off the inguinal peak: a finding whose peak voxel is decided is not listed again)
+  const st = state([ballField(15, 15, 10, 4, 0.98), none, none, ballField(10, 15, 10, 6, 0.999)]);
+  const rv = review(st, "steve");
+  return { st, rv };
+}
+
+Deno.test("touching: an inguinal finding lists the axillary-accepted half of its node; reassigning it clears that", () => {
+  const { st, rv } = contested();
+  const ax = rv.unset(0).list;
+  assertEquals(ax.length, 1);
+  const a = rv.decide(ax[0], ax[0].voxels, "accepted", 0)!;          // step 2: accepted as axillary
+  const ing = rv.unset(3).list;
+  assertEquals(ing.length, 1);
+  const F = ing[0];
+  assert(F.voxels.length < 900 && F.voxels.length > 300, `the inguinal finding is what the axillary one left: ${F.voxels.length}`);
+  const t = rv.touching(F.voxels, 3, 3);
+  assertEquals(t.map((c) => c.id), [a.id]);
+  // the inguinal model is surer over the axillary cluster's voxels: a rival flag on it
+  const r = rv.rivals(a);
+  assertEquals(r.map((x) => x.slot), [3]);
+  assert(r[0].code >= r[0].own);
+  assertEquals(rv.rivals(F), [], "no other model as sure over what is left");
+  // Make it inguinal: the take-over
+  const d = rv.decide(a, a.voxels, "accepted", 3, { lifted: rv.lift(a) })!;
+  assertEquals(d.anatomy, 3);
+  assertEquals(rv.touching(F.voxels, 3, 3), [], "same class now: nothing to offer");
+  assertEquals(rv.rivals(d), [], "accepted as inguinal: the inguinal model is no rival");
+  assertEquals(rv.tab(3).decided.map((c) => c.id), [d.id], "it shows on the inguinal tab");
+  // one undo step puts it back
+  st.undoLast();
+  assertEquals(rv.touching(F.voxels, 3, 3).map((c) => c.anatomy), [0]);
+});
+
+Deno.test("touching: rejected from another model's list counts, rejected from this model's own does not", () => {
+  const { rv } = contested();
+  const ax = rv.unset(0).list[0];
+  rv.decide(ax, ax.voxels, "rejected", 0);
+  const F = rv.unset(3).list[0];
+  assertEquals(rv.touching(F.voxels, 3, 3).map((c) => c.status), ["rejected"]);
+  assertEquals(rv.touching(F.voxels, 0, 0), [], "seen from the axillary list, its own rejection is not another class's");
+});

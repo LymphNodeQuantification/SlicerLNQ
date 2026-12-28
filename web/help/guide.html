@@ -239,7 +239,7 @@ open), and every step you take is kept in the case's log, so a decision can be r
     <li data-t="paint erase shape" data-at="985,390" data-label="Paint b · Erase e">For edges the threshold can't get right.</li>
     <li data-t="conf" data-at="985,447" data-label="Confidence ⇧1–5">Optional: how sure you are, 1 low to 5 high.</li>
     <li data-t="accept reject" data-at="985,490" data-label="Accept ⏎ · Reject r">Your decision.</li>
-    <li data-t="classes" data-at="985,533" data-label="Accept as another group (1–4)">When the model gave it the wrong group.</li>
+    <li data-t="classes" data-at="985,533" data-label="Accept as another group">When the model gave it the wrong group: its button.</li>
     <li data-t="back" data-at="985,576" data-label="Back esc">Close it without deciding.</li>
     <li data-t="row" data-at="985,720" data-label="Its row">Highlighted in the list.</li>
     <li data-t="view3d" data-at="900,640" data-label="Bright in 3D">The open finding stands out.</li>
@@ -248,6 +248,18 @@ open), and every step you take is kept in the case's log, so a decision can be r
 </figure>
 <p>The list shows every decision. Decided findings get a number (<b>#1</b>, <b>#2</b>…). A finding you move to
 another group shows <b>→ inguinal</b> here and <b>✓ from abd/pelvic</b> in the inguinal tab.</p>
+<h3 id="other-group">A node that another group's model also found</h3>
+<p>The models overlap: the axillary model sometimes fires on inguinal nodes in the groin, for instance. Each step shows
+only its own group, so a node can end up split: part of it accepted (or rejected) in an earlier step, the rest listed
+here, looking unfinished. Two flags in the list catch this:</p>
+<ul>
+  <li><b class="warn">⚠ inguinal</b> (in any step): another group's model is <b>at least as sure</b> about this finding as this
+    step's model. Check its group. The editor says the same and marks that group's button under <b>accept as</b>.</li>
+  <li><b class="warn">⚠ touches axillary</b>: the finding touches a decided finding of another group, or one rejected from
+    another step's list. Open it: that part is <b>shaded in its group's colour</b> (red if rejected), and the editor says
+    <i>touches #3 · 3.49 mL accepted as axillary</i> with a button, <b>Make it inguinal</b>. That moves the whole decided
+    finding to this group; the one you have open stays open, to accept. One undo step: <kbd>esc</kbd>, then <kbd>u</kbd>.</li>
+</ul>
 <figure class="shot side" data-shot="decided" data-margin="0 0 250 0" data-fs="15">
   <div class="frame"><img src="shots/decided.webp" alt="The list after four decisions" width="312" height="596"></div>
   <ol class="callouts">
