@@ -5,8 +5,10 @@
  *   --none CASE   a case with no anatomy yet: the page opens and works as before, says "not available",
  *                 and no finding has an anatomy flag
  *   --case CASE   a case with anatomy: it loads; across the four models' lists the region and overlap
- *                 flags are counted; a flagged finding's editor explains it (and marks the suggested
- *                 group's button, or outlines the structure it lies in); deciding it keeps the flags
+ *                 flags are counted; a flagged finding's editor explains it. An axillary / inguinal
+ *                 mix-up is a flag (⚠, and the suggested group's button is marked); anything else is a
+ *                 note (ⓘ, no button marked); an overlap note outlines the structure it lies in;
+ *                 deciding it keeps the flags
  *
  *   deno run -A --no-check web/test/annotate-anatomy.ts http://localhost:8797 --case MED_LYMPH_007 --none MED_LYMPH_090
  */
@@ -38,7 +40,7 @@ const check = (ok: boolean, msg: string) => { console.log(`${ok ? "PASS" : "FAIL
 const L = "globalThis.__lnqa";
 const waitFor = async (expr: string, ms: number) => { for (let t = 0; t < ms / 100; t++) { if (await ev(expr).catch(() => false)) return true; await sleep(100); } return false; };
 type Row = { key: string; status: string; id: number; anatomy: number; ml: number };
-type Flag = { kind: string; short: string; code: string; frac: number; suggest: number | null };
+type Flag = { kind: string; level: string; short: string; code: string; frac: number; suggest: number | null };
 const open = async (c: string) => {
   await send("Page.navigate", { url: `${base}/lnq-annotate.html?case=${c}&noprefetch` });
   await sleep(300);
@@ -73,26 +75,33 @@ try {
     const fl = await allFlags();
     const region = fl.filter((x) => x.flags.some((f) => f.kind === "region")), over = fl.filter((x) => x.flags.some((f) => f.kind === "overlap"));
     const names = ["axillary", "mediastinal", "abdominopelvic", "inguinal"];
-    console.log(`     ${fl.length} findings; region flags ${region.length}: ${region.map((x) => `${names[x.tab]}→${x.flags.find((f) => f.kind === "region")!.code.slice(7)} ${x.row.ml.toFixed(2)} mL`).join(", ") || "none"}`);
+    console.log(`     ${fl.length} findings; region flags ${region.length}: ${region.map((x) => { const f = x.flags.find((q) => q.kind === "region")!; return `${names[x.tab]}→${f.code.slice(7)} (${f.level}) ${x.row.ml.toFixed(2)} mL`; }).join(", ") || "none"}`);
     console.log(`     overlap flags ${over.length}: ${over.map((x) => `${names[x.tab]} ${x.flags.find((f) => f.kind === "overlap")!.short} (${x.row.ml.toFixed(2)} mL)`).join(", ") || "none"}`);
     check(fl.length > 0, "the lists have findings to judge");
     const rowsShown = async (t: number, key: string) => { await ev(`${L}.setTab(${t})`); await sleep(300);
       return await ev(`[...document.querySelectorAll('#c-body tr')].find((tr) => tr.dataset.key === ${JSON.stringify(key)})?.querySelector('td.flag')?.textContent ?? ""`) as string; };
-    if (region.length) {
-      const x = region[0], f = x.flags.find((q) => q.kind === "region")!;
+    const regionOf = (x: { flags: Flag[] }) => x.flags.find((q) => q.kind === "region")!;
+    for (const level of ["flag", "note"]) {
+      const x = region.find((r) => regionOf(r).level === level);
+      if (!x) continue;
+      const f = regionOf(x), strong = names[x.tab] !== names[f.suggest!] && ["axillary", "inguinal"].includes(names[x.tab]) && ["axillary", "inguinal"].includes(names[f.suggest!]);
+      check(strong === (level === "flag"), `${names[x.tab]} in the ${names[f.suggest!]} region is a ${level}`);
       const shown = await rowsShown(x.tab, x.row.key);
-      check(shown.includes("region"), `a region flag shows in its row: "${shown.trim()}"`);
+      check(shown.includes("region") && shown.includes(level === "flag" ? "⚠" : "ⓘ"), `…and shows in its row as one: "${shown.trim()}"`);
       await ev(`${L}.openKey(${JSON.stringify(x.row.key)})`); await sleep(500);
       const note = await ev(`document.getElementById('e-note').textContent`) as string;
       check(/lies in the \w+ region/.test(note), "…its editor explains it");
       const hint = await ev(`[...document.querySelectorAll('#e-class button.hint')].map((b) => b.textContent.trim())`) as string[];
-      check(hint.some((h) => h.startsWith(names[f.suggest!].slice(0, 3))), `…and marks the ${names[f.suggest!]} button (${hint.join(", ")})`);
+      const marked = hint.some((h) => h.startsWith(names[f.suggest!].slice(0, 3)));
+      const rivalToo = (await ev(`${L}.rivals(${JSON.stringify(x.row.key)})`) as unknown[] | null)?.length;
+      if (level === "flag") check(marked, `…and marks the ${names[f.suggest!]} button (${hint.join(", ")})`);
+      else if (!rivalToo) check(!marked, `…a note marks no button (${hint.join(", ") || "none marked"})`);
       await ev(`${L}.back()`); await sleep(200);
     }
     if (over.length) {
       const x = over[0];
       const shown = await rowsShown(x.tab, x.row.key);
-      check(/%/.test(shown), `an overlap flag shows in its row: "${shown.trim()}"`);
+      check(/%/.test(shown) && shown.includes("ⓘ"), `an overlap note shows in its row: "${shown.trim()}"`);
       await ev(`${L}.openKey(${JSON.stringify(x.row.key)})`); await sleep(500);
       const note = await ev(`document.getElementById('e-note').textContent`) as string;
       check(/lies inside the/.test(note), "…its editor explains it");

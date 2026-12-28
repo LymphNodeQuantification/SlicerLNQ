@@ -282,9 +282,18 @@ the case has one: `anatomy.json` (tool, version, label names and categories, reg
 They come from SlicerLNQ-Chronicler `bin/segmentator.sh` (a Js2 GPU instance) and `ops/segmentator/ts_runner.py`,
 which writes them into the served payload folder a case at a time, plus `anatomy-index.json` (the worklist's
 **anatomy ✓**). The page loads them after the case opens (never holding it up; 404 = "not available yet").
-- **Region flag**: ≥ 50 % of a finding in another group's region; the editor names it and marks that button.
-- **Overlap flag**: ≥ 30 % of a finding inside a structure that is not a node, counting only voxels whose six
-  neighbours share the label (the 1.5 mm rim is uncertain); that structure is outlined, dotted cyan.
+- **Region**: ≥ 50 % of a finding in another group's region. An axillary finding in the inguinal region or the
+  reverse is a **flag** (⚠; the editor marks that group's button). Any other region is a **note** (ⓘ, grey,
+  no button): the abdominopelvic / inguinal line is the inguinal ligament, which CT does not show, and the
+  findings flagged there in the first 46 cases sit beside the vein TotalSegmentator still calls iliac.
+- **Overlap** (always a note): ≥ 30 % of a finding inside a bone, vessel, the heart, a muscle, a lung, the
+  airway or the spinal cord, counting only voxels whose six neighbours share the label (the 1.5 mm rim is
+  uncertain); that structure is outlined, dotted cyan. Bowel and solid organs are not flagged:
+  TotalSegmentator has no node label, and on Steve's first reads every such "overlap" (small bowel, duodenum,
+  pancreas) was a node it had taken in (2026-12-28: 66 of 81 overlaps in 46 cases were bowel or organs).
+- The segmentation is a help, not the truth (Steve, 2026-12-28). A rule that moved everything inside the bony
+  pelvis out of the inguinal region was tried and changed no flag in 1,369 findings, so the regions are still
+  rules v1.
 - Display → **anatomy** (+ opacity) draws the labels in the slice views (one image per slice in the slice plane,
   colours by category, `anatomyColors`); the probe names the structure and region under the mouse either way.
 - Each decision keeps the flags it was shown (`flags`: `rival:`, `touches:`, `region:`, `in:`); the

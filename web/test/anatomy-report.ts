@@ -28,7 +28,7 @@ if (!cases.length) {
 const fileGet = async (url: string) => {
   try { return new Response(await Deno.readFile(url.split("?")[0])); } catch { return new Response("none", { status: 404 }); }
 };
-type Rec = { case: string; model: string; ml: number; peak_ijk: number[]; peak_p: number; flags: string[]; region?: string; overlap?: string; rival?: string };
+type Rec = { case: string; model: string; ml: number; peak_ijk: number[]; peak_p: number; flags: string[]; region?: string; region_level?: string; overlap?: string; rival?: string };
 const recs: Rec[] = [];
 const ANAT = ["axillary", "mediastinal", "abdominopelvic", "inguinal"];
 for (const c of cases) {
@@ -53,7 +53,7 @@ for (const c of cases) {
       const rec: Rec = { case: c, model: models[m].anatomy, ml: +(f.voxels.length * st.voxelMl).toFixed(3), peak_ijk: st.ijkOf(f.peakIdx),
         peak_p: +(10 ** ((f.peak - 1) / (65534 / 8) - 8)).toPrecision(4), flags: fl.map((x) => x.code) };
       const r = fl.find((x) => x.kind === "region"), o = fl.find((x) => x.kind === "overlap");
-      if (r) { rec.region = r.code.slice(7); nr++; }
+      if (r) { rec.region = r.code.slice(7); rec.region_level = r.level; nr++; }
       if (o) { rec.overlap = `${o.code.slice(3)} ${Math.round(o.frac * 100)}%`; no++; }
       if (riv) { rec.rival = models[riv.slot].anatomy; nv++; }
       recs.push(rec);
@@ -67,7 +67,7 @@ console.log(`\n${recs.length} findings at p >= ${P} in ${new Set(recs.map((r) =>
 for (const a of ANAT) {
   const rs = recs.filter((r) => r.model === a);
   if (!rs.length) continue;
-  console.log(`  ${a.padEnd(15)} ${String(rs.length).padStart(4)} findings · region flag ${rs.filter((r) => r.region).length} (${by((r) => (r.model === a && r.region) ? `→${r.region}` : undefined).map(([k, v]) => `${k} ${v}`).join(", ") || "-"})` +
+  console.log(`  ${a.padEnd(15)} ${String(rs.length).padStart(4)} findings · region ${rs.filter((r) => r.region).length} (${by((r) => (r.model === a && r.region) ? `→${r.region} ${r.region_level}` : undefined).map(([k, v]) => `${k} ${v}`).join(", ") || "-"})` +
     ` · inside ${rs.filter((r) => r.overlap).length} · rival ${rs.filter((r) => r.rival).length} · region AND rival agree ${rs.filter((r) => r.region && r.region === r.rival).length}`);
 }
 console.log(`  inside what: ${by((r) => r.overlap?.split(" ")[0]).map(([k, v]) => `${k} ${v}`).join(", ") || "-"}`);

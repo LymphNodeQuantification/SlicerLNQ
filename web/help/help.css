@@ -31,6 +31,8 @@ kbd { display: inline-block; min-width: 1.6em; text-align: center; font: 600 12p
 .sw.ax { background: var(--ax); } .sw.med { background: var(--med); } .sw.abd { background: var(--abd); } .sw.ing { background: var(--ing); }
 .sw.rej { background: var(--rej); opacity: .65; } .sw.heat { background: linear-gradient(90deg, #0a3a55, #00b4ff, #fff); }
 .muted { color: var(--dim); }
+.warn { color: #d9622b; }
+.anote { color: var(--dim); }
 .note { background: var(--note); border: 1px solid var(--note-line); border-radius: 8px; padding: 10px 14px; margin: 14px 0; max-width: 78ch; }
 .note > :first-child { margin-top: 0; } .note > :last-child { margin-bottom: 0; }
 

@@ -1143,12 +1143,13 @@ async function main() {
       const rivalTxt = rival ? `the ${models[rival.slot].anatomy} model is at least as sure here (p ${fmtP(pLo(rival.code))})` : "";
       const held = c.status === "unset" ? touchingOf(c, bit) : null;
       const af = anatFlagsOf(c);
-      const afHtml = af.map((f) => `<span class="warn" title="${escHtml(f.text)}">⚠ ${escHtml(f.short)}</span>`).join(" · ");
+      const afHtml = af.map((f) => f.level === "flag" ? `<span class="warn" title="${escHtml(f.text)}">⚠ ${escHtml(f.short)}</span>`
+        : `<span class="anote" title="a note to check: ${escHtml(f.text)}">ⓘ ${escHtml(f.short)}</span>`).join(" · ");
       const heldTxt = held ? `touches #${held.id}, ${fmtMl(rv.ml(held))} mL ${held.status === "accepted" ? `accepted as ${anatName(held.anatomy)}` : "rejected from another list"}: open it to see` : "";
-      tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""}${rival ? ` · ⚠ ${rivalTxt}` : ""}${held ? ` · ⚠ ${heldTxt}` : ""}${af.map((f) => ` · ⚠ ${f.text}`).join("")} — click to open`;
+      tr.title = `${c.id ? `#${c.id} · ` : ""}${fmtMl(ml)} mL · peak p ${fmtP(pLo(c.peak))}${flags ? ` · ${flags}` : ""}${rival ? ` · ⚠ ${rivalTxt}` : ""}${held ? ` · ⚠ ${heldTxt}` : ""}${af.map((f) => ` · ${f.level === "flag" ? "⚠" : "ⓘ"} ${f.text}`).join("")} — click to open`;
       tr.innerHTML = `<td class="muted">${c.id ? `#${c.id}` : "·"}</td><td>${chipOf(c, bit)}</td>
         <td style="text-align:right">${fmtMl(ml)} mL</td>
-        <td class="flag">${rival ? `<span class="warn" title="${rivalTxt}: check the class">⚠ ${short(models[rival.slot].anatomy)}</span>${flags || held ? " · " : ""}` : ""}${held ? `<span class="warn" title="${heldTxt}">⚠ touches ${held.status === "accepted" ? short(anatName(held.anatomy)) : "rejected"}</span>${flags || afHtml ? " · " : ""}` : ""}${afHtml}${afHtml && flags ? " · " : ""}${flags}</td>
+        <td class="flag">${rival ? `<span class="warn" title="${rivalTxt}: check the class">⚠ ${short(models[rival.slot].anatomy)}</span>${flags || held || afHtml ? " · " : ""}` : ""}${held ? `<span class="warn" title="${heldTxt}">⚠ touches ${held.status === "accepted" ? short(anatName(held.anatomy)) : "rejected"}</span>${flags || afHtml ? " · " : ""}` : ""}${afHtml}${afHtml && flags ? " · " : ""}${flags}</td>
         <td style="text-align:right"><button data-acc title="accept">✓</button> <button data-rej title="reject: a false positive">✗</button></td>`;
       tr.onclick = (ev) => { if (!(ev.target as HTMLElement).closest("button")) openCluster(c); };
       (tr.querySelector("button[data-acc]") as HTMLButtonElement).onclick = (ev) => { (ev.currentTarget as HTMLElement).blur(); quickDecide(c, "accepted"); };
@@ -1343,7 +1344,8 @@ async function main() {
     }
     // anatomy: where it lies, and what it lies inside
     const aflags = c.status === "rejected" ? [] : anatFlagsOf(c);
-    for (const f of aflags) $("e-note").insertAdjacentHTML("beforeend", `<br><span class="warn">⚠ ${escHtml(f.text)}</span>`);
+    for (const f of aflags) $("e-note").insertAdjacentHTML("beforeend", f.level === "flag" ? `<br><span class="warn">⚠ ${escHtml(f.text)}</span>`
+      : `<br><span class="anote">ⓘ ${escHtml(f.text)}</span>`);
     // decided voxels of another class touching it: say so, and offer to make them this class
     const near = nearNow(), ne = $("e-near");
     ne.style.display = near.length ? "block" : "none";
@@ -1369,7 +1371,7 @@ async function main() {
       const b = document.createElement("button");
       b.innerHTML = `<span class="sw" style="background:${hex(md.color)}"></span> ${short(md.anatomy)}`;
       b.classList.toggle("on", md.bit === e.bit);
-      const hint = rivals.some((r) => models[r.slot].bit === md.bit) || aflags.some((f) => f.suggest === md.bit);
+      const hint = rivals.some((r) => models[r.slot].bit === md.bit) || aflags.some((f) => f.level === "flag" && f.suggest === md.bit);
       b.classList.toggle("hint", hint);
       b.title = md.bit === e.bit ? `accept this finding as ${md.anatomy} (⏎, or 1–5 with a confidence)`
         : `accept this finding as ${md.anatomy} instead (reassign)${hint ? ` — the ${md.anatomy} model or region suggests it` : ""}`;
@@ -2979,7 +2981,7 @@ async function main() {
     near: () => nearNow().map((c) => ({ id: c.id, status: c.status, anatomy: c.anatomy, model: c.model, voxels: c.voxels.length })),
     anatomy: () => ({ state: anatState, tool: anat?.doc.tool ?? null, version: anat?.doc.version ?? null }),
     anatFlags: (key: string) => { const c = typeof tab === "number" ? rowsOf(tab).find((x) => x.key === key) : rv.decided.find((x) => x.key === key);
-      return c ? anatFlagsOf(c).map((f) => ({ kind: f.kind, short: f.short, code: f.code, frac: f.frac, suggest: f.suggest ?? null })) : null; },
+      return c ? anatFlagsOf(c).map((f) => ({ kind: f.kind, level: f.level, short: f.short, code: f.code, frac: f.frac, suggest: f.suggest ?? null })) : null; },
     anatLoops: (o: Orientation = "axial") => { drawAll(); return anatOutlineCache[o]?.loops.loops.length ?? 0; },
     setShowAnat, showAnat: () => showAnat,
     /** The probe's text at a voxel (as if the mouse were over it). */

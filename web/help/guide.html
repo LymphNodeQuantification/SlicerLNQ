@@ -262,16 +262,21 @@ here, looking unfinished. Two flags in the list catch this:</p>
 </ul>
 <h3 id="anatomy">Anatomy flags</h3>
 <p>Cases that have been through a whole-body segmentation (TotalSegmentator; the cases arrive a few at a time, and the
-worklist marks them <b>anatomy ✓</b>) get two more flags, in the list and in the editor:</p>
+worklist marks them <b>anatomy ✓</b>) get a flag or a note, in the list and in the editor. The segmentation knows the
+bones, vessels and organs but has no lymph-node label, so it is a help, not the truth:</p>
 <ul>
-  <li><b class="warn">⚠ ing. region</b>: most of the finding lies in another group's region: by the femur (inguinal), by the
-    humerus and scapula outside the chest (axillary), in the mediastinum, or in the abdomen or pelvis. The editor says which,
-    and marks that group's button under <b>accept as</b>.</li>
-  <li><b class="warn">⚠ 62% aorta</b>: that share of the finding lies <i>inside</i> a structure a node cannot be (a bone, a
-    vessel, the heart, an organ, the bowel, a muscle, a lung). The editor says so, and the structure is outlined, dotted, in the
-    views. The segmentation is coarser than the CT (1.5 mm), so a node that only touches a vessel is not flagged.</li>
+  <li><b class="warn">⚠ ing. region</b> (a flag): an axillary finding by the femur, or an inguinal one by the humerus and
+    scapula. These are easy to miss and the bones are almost never wrong. The editor says so, and marks that group's button
+    under <b>accept as</b>.</li>
+  <li><b class="anote">ⓘ ing. region</b> (a note): most of the finding lies in another group's region, the mediastinum, the
+    abdomen or pelvis, or by the femur. Near a boundary the regions are rough (the inguinal ligament does not show on CT), so
+    check which group it belongs to.</li>
+  <li><b class="anote">ⓘ 39% heart</b> (a note): that share of the finding lies <i>inside</i> a bone, a vessel, the heart, a
+    muscle, a lung or the airway. The editor says so, and the structure is outlined, dotted, in the views. The segmentation
+    is coarser than the CT (1.5 mm), so a node that only touches a vessel is not noted. Bowel and organs are never noted: the
+    segmentation takes in the nodes beside them.</li>
 </ul>
-<p>The flags only point; they decide nothing. Each decision keeps the flags it was shown, so how often they were right can be
+<p>The flags and notes only point; they decide nothing. Each decision keeps the flags it was shown, so how often they were right can be
 counted later.</p>
 <p>To see the segmentation itself: <b>Display → anatomy</b> (with its slider for how opaque) colours every structure in the
 slice views, under the findings: bone ivory, arteries red, veins blue, organs brown, bowel ochre, muscle rose, lung pale blue.

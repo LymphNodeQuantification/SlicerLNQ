@@ -11,16 +11,26 @@
  *                      a place belongs to (0 none, else regions.names)
  *
  * Two flags per finding:
- *   region   most of it (>= REGION_FRAC) lies in another group's region: "⚠ inguinal region"
+ *   region   most of it (>= REGION_FRAC) lies in another group's region: "⚠ ing. region"
  *   overlap  a share (>= OVERLAP_FRAC) of it lies INSIDE a structure that is not a node (bone,
- *            vessel, heart, organ, gut, muscle, lung, airway, nervous), counting only voxels whose
- *            six neighbours have the same label (the segmentation is 1.5 mm: its rim is uncertain)
+ *            vessel, heart, muscle, lung, airway, nervous), counting only voxels whose six
+ *            neighbours have the same label (the segmentation is 1.5 mm: its rim is uncertain)
+ *
+ * The segmentation is a help, not the truth: it has no lymph-node label (Steve, 2026-12-28). So only an
+ * axillary finding in the inguinal region, or the reverse, is a FLAG (level "flag": easy to miss, and the
+ * femur, humerus and scapula are near-certain). Everything else is a NOTE for the reader to check (level
+ * "note"): a region next door (the abdominopelvic / inguinal line is the inguinal ligament, which CT does
+ * not show), or lying inside a vessel, the heart, a muscle. The bowel and the solid organs are not
+ * flagged at all: on the first reads every such "overlap" was a node the segmentation had taken in
+ * (peripancreatic, mesenteric, by the duodenum).
  */
 import type { Vec3i } from "./case-state.ts";
 
 export const REGION_FRAC = 0.5;
 export const OVERLAP_FRAC = 0.3;
-export const NOT_NODE = new Set(["bone", "vessel", "heart", "organ", "gut", "muscle", "lung", "airway", "nervous"]);
+export const NOT_NODE = new Set(["bone", "vessel", "heart", "muscle", "lung", "airway", "nervous"]);
+/** The region mix-ups worth a flag (the rest are notes): the two groups in fat by a long bone. */
+const FLAG_PAIRS = new Set(["axillary|inguinal", "inguinal|axillary"]);
 const WHERE: Record<string, string> = {
   axillary: "by the humerus and scapula", inguinal: "by the femur", mediastinal: "in the mediastinum", abdominopelvic: "in the abdomen or pelvis",
 };
@@ -44,6 +54,8 @@ export interface Anatomy {
 }
 export interface AnatFlag {
   kind: "region" | "overlap";
+  /** "flag": shown as a warning, and the suggested group's button is marked; "note": shown quietly, to check. */
+  level: "flag" | "note";
   /** For the list row. */
   short: string;
   /** For the editor. */
@@ -148,9 +160,12 @@ export function anatomyFlags(A: Anatomy, voxels: Int32Array, cls: number, groupN
   if (best > 0 && regionCount[best] / n >= REGION_FRAC) {
     const bit = A.regionBit[best] ?? -1, name = A.doc.regions.names[String(best)] ?? `region ${best}`;
     if (bit >= 0 && bit !== cls) {
-      const pc = Math.round(100 * regionCount[best] / n);
-      out.push({ kind: "region", short: `${name.slice(0, 3)}. region`, frac: regionCount[best] / n, suggest: bit, code: `region:${name}`,
-        text: `${pc} % of it lies in the ${name} region (${WHERE[name] ?? name}), not the ${groupName(cls)} one. If it is ${/^[aeiou]/.test(name) ? "an" : "a"} ${name} node, accept it as ${name}.` });
+      const pc = Math.round(100 * regionCount[best] / n), own = groupName(cls);
+      const level = FLAG_PAIRS.has(`${own}|${name}`) ? "flag" : "note";
+      const where = `${pc} % of it lies in the ${name} region (${WHERE[name] ?? name}), not the ${own} one.`;
+      out.push({ kind: "region", level, short: `${name.slice(0, 3)}. region`, frac: regionCount[best] / n, suggest: bit, code: `region:${name}`,
+        text: level === "flag" ? `${where} If it is ${/^[aeiou]/.test(name) ? "an" : "a"} ${name} node, accept it as ${name}.`
+          : `${where} Near the boundary the regions are rough: check which group it belongs to.` });
     }
   }
   // overlap: inside a structure a node cannot be
@@ -159,8 +174,8 @@ export function anatomyFlags(A: Anatomy, voxels: Int32Array, cls: number, groupN
   if (bl > 0 && inLabel[bl] / n >= OVERLAP_FRAC) {
     const nm = A.doc.labels.names[String(bl)] ?? `label ${bl}`, cat = A.doc.labels.categories[String(bl)] ?? "";
     const pc = Math.round(100 * inLabel[bl] / n);
-    out.push({ kind: "overlap", short: `${pc}% ${prettyLabel(nm)}`, frac: inLabel[bl] / n, label: bl, code: `in:${nm}`,
-      text: `${pc} % of it lies inside the ${prettyLabel(nm)} (${cat}, from ${A.doc.tool}): probably not a node.` });
+    out.push({ kind: "overlap", level: "note", short: `${pc}% ${prettyLabel(nm)}`, frac: inLabel[bl] / n, label: bl, code: `in:${nm}`,
+      text: `${pc} % of it lies inside the ${prettyLabel(nm)} (${cat}, by ${A.doc.tool}, which has no lymph-node label): check that it is a node.` });
   }
   return out;
 }
