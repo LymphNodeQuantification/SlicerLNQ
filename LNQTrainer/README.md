@@ -18,6 +18,7 @@ server/ops/js2-live.sh          deploy / run / watch / tunnel on a Jetstream2 in
 server/tests/                   CPU tests on a synthetic phantom
 LNQTrainer.py, LNQTrainerLib/   the earlier Slicer client (paint brush, learning chart)
 Resources/js/echarts.min.js     Apache ECharts 5.5.1 (Apache-2.0), bundled for the chart
+docs/plan.md                    where it stands and the plan for picking it up (2026-12-28)
 docs/gemini-plan.md             the starting draft this design grew from
 ```
 
